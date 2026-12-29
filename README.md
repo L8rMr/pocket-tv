@@ -6,6 +6,8 @@ A tiny 1980s-style TV that sees, hears, and talks back. It runs on a Raspberry P
 - **Hold the button**, ask, and let go.
 - **Tap the button** to stay on, and tap again to stop.
 
+**Ask it to change itself:** "talk louder," "use the Fenrir voice," "go to sleep," "update yourself," and "turn yourself off." It asks "are you sure?" before the last two.
+
 While it's listening to you, it sends sound and about one picture a second to Google.
 
 ## Update
@@ -14,7 +16,7 @@ While it's listening to you, it sends sound and about one picture a second to Go
 tv-update
 ```
 
-The first time, use:
+It only downloads from this project, and goes back to the last version if the new one doesn't start. The first time, use:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/L8rMr/pocket-tv/main/update.sh -o /tmp/u.sh && bash /tmp/u.sh
