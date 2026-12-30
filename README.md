@@ -2,7 +2,7 @@
 
 A tiny 1980s-style TV that sees, hears, and talks back. It runs on a Raspberry Pi 3B with a camera, a reSpeaker 2-Mics Pi HAT V2.0, a small speaker, and a 1.8 inch screen. Google's Gemini Live does the thinking.
 
-- **Say "Hey Poopsik"** and talk. It keeps listening for 10 seconds after each answer. The phrase is recognized on the Pi, so nothing is sent until you say it.
+- **Say "Hey Poopsik"** and talk. It keeps listening for 4 seconds after each answer. The phrase is recognized on the Pi, so nothing is sent until you say it.
 - **Hold the button**, ask, and let go.
 - **Tap the button** to stay on, and tap again to stop.
 

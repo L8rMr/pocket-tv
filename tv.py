@@ -14,6 +14,7 @@ RESULT_FILE = Path.home() / ".config/pocket-tv/update-result"   # update.sh leav
 CARD = "plughw:CARD=seeed2micvoicec,DEV=0"
 CHUNK = 3200           # 0.1 seconds of 16 kHz sound
 LONGEST = 45           # seconds of talking per question
+ANSWER_WAIT = 12       # seconds it gives Google to start answering
 HANG_UP = 120          # seconds of quiet before it disconnects
 FRAME_EVERY = 1.0      # seconds between pictures. Google takes one a second at most
 FRAME_AGE = 1.1        # Gemini can miss a picture sent right before the question ends
@@ -620,7 +621,7 @@ class TV:
                 await asyncio.to_thread(self.camera.stop)
 
     # ---- staying on, with no button to hold
-    async def stay_on(self, seconds=None, ears=None, early=()):
+    async def stay_on(self, seconds=None, ears=None, early=(), before=()):
         """With seconds set, it was woken by its name, and stops after that much quiet."""
         limit = seconds or self.cfg.getint("live_minutes", 10) * 60
         await self.hang_up()                # that line was set up for the button
@@ -629,10 +630,10 @@ class TV:
             say_log(f"I heard my name. Listening until it's quiet for {seconds} seconds.")
         else:
             say_log(f"Staying on. Tap the button to stop. It also stops after {limit // 60} quiet minutes.")
-        self.last_used, drops = time.time(), 0
+        self.last_used, drops, joins, spoken = time.time(), 0, 0, 0
         mic, pics, opened = ears or Ears(self.Mic()), None, bool(ears)
         early = list(early)                 # what you said right after its name
-        room, asked = collections.deque(maxlen=20), 0.0
+        room, asked = collections.deque(before, maxlen=20), 0.0     # so it knows how quiet your room is
         problem = None
         try:
             if seconds:
@@ -645,7 +646,8 @@ class TV:
             self.mood = "live"
             quiet_until = 0
             while self.live:
-                if time.time() - self.last_used > limit:
+                # it never hangs up while it still owes you an answer, up to a point
+                if time.time() - self.last_used > (max(limit, ANSWER_WAIT) if spoken >= 3 else limit):
                     say_log("   It's been quiet, so it's turning off.")
                     break
                 if not self.session:        # first time, or Google ended the call
@@ -658,7 +660,9 @@ class TV:
                     await self.connect(live=True)
                     self.joined, self.mood = time.time(), "live"
                     pics = asyncio.create_task(self.send_pictures(starting, asyncio.get_running_loop().create_future()))
-                    self.last_used = max(self.last_used, time.time() - 1)
+                    joins += 1
+                    # the clock starts once it can hear you, not while it's still connecting
+                    self.last_used = time.time() if joins == 1 else max(self.last_used, time.time() - 1)
                     if self.hello:
                         self.hello = False
                         await self.session.send_realtime_input(text="(From your own software.) You have a new voice now. Say one short, fun hello in it.")
@@ -672,14 +676,14 @@ class TV:
                 now = time.monotonic()
                 if self.mood == "talk":     # don't let it hear itself through the speaker
                     quiet_until = now + 0.5
-                    self.last_used, asked = time.time(), 0.0
+                    self.last_used, asked, spoken = time.time(), 0.0, 0
                 if now < quiet_until:
                     pcm = bytes(len(pcm))
                 else:
                     self.level = loudness(pcm)
                     # someone talking keeps it awake, but steady background noise doesn't
                     if room and self.level > max(0.03, min(room) * 2.5) and (not asked or time.time() - asked < 30):
-                        asked = asked or time.time()
+                        asked, spoken = asked or time.time(), spoken + 1    # one bang isn't a question
                         self.last_used = time.time()
                     if room and self.level > max(0.02, min(room) * 1.5):
                         self.heard_at = time.time()
@@ -714,7 +718,6 @@ class TV:
     # ---- waiting for its name, all on the Pi
     async def wait_for_name(self, wake):
         """Runs forever. Lets go of the mic whenever a question or a chat needs it."""
-        seconds = self.cfg.getint("wake_seconds", 10)
         while True:
             busy = (self.want_mic or self.live or self.busy.locked() or self.answering or self.speaker
                     or getattr(self, "playing_out", None) or (self.live_task and not self.live_task.done())
@@ -727,8 +730,10 @@ class TV:
             try:
                 await ears.open()
                 wake.fresh()
+                before = collections.deque(maxlen=20)
                 while not self.want_mic:
                     pcm = await ears.read()
+                    before.append(loudness(pcm))
                     if not await asyncio.to_thread(wake.heard, pcm):
                         continue
                     after = [await ears.read() for _ in range(4)]
@@ -740,7 +745,7 @@ class TV:
                     if self.want_mic:
                         break
                     handed_over = True
-                    self.live_task = asyncio.create_task(self.stay_on(seconds, ears, after))
+                    self.live_task = asyncio.create_task(self.stay_on(self.cfg.getint("listen_seconds", 4), ears, after, before))
                     break
             except asyncio.CancelledError:
                 raise
@@ -819,8 +824,12 @@ def set_volume(percent):
 
 
 def load_settings():
-    c = configparser.ConfigParser()
-    c.read(HERE / "settings.ini")
+    path, c = HERE / "settings.ini", configparser.ConfigParser()
+    text = path.read_text()
+    tidy = re.sub(r"(?m)^(# How long it keeps listening after each answer\n)?wake_seconds\s*=.*\n?", "", text)
+    if tidy != text:                    # the old name for listen_seconds
+        path.write_text(tidy)
+    c.read(path)
     return c["tv"]
 
 

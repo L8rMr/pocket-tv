@@ -78,6 +78,7 @@ def wrap(text, width):
 
 # ---- his characters. Each is drawn at double size, so the edges come out smooth
 INK = (38, 24, 44)
+NAP = 120     # seconds with nobody talking to him before he falls asleep
 STYLES = ("tv", "baby", "monster", "classic")
 
 
@@ -117,6 +118,16 @@ class Pen:
         self.d.polygon(self.p(*pts), fill=fill)
 
 
+def antics(t):
+    """What the monster does when he's bored: ducks out of sight and peeks, then sticks his tongue out.
+    Gives how far down he is, and whether his tongue is out."""
+    c = t % 26
+    if 8 < c < 12.5:
+        c -= 8
+        return 105 * min(1, c / 0.35) if c < 1.2 else 105 - 57 * min(1, (c - 1.2) / 0.3) if c < 3.4 else max(0, 48 - (c - 3.4) * 160), False
+    return 0, 19 < c < 21
+
+
 def look(mood, t):
     """Where the eyes point. They wander a little when nothing is going on."""
     if mood == "think":
@@ -141,7 +152,7 @@ def mouth(p, x, y, w, level, dark, tongue):
         p.oval(x, y - 6 + h * 1.6, w * 0.55, h * 0.3, fill=tongue)
 
 
-def rabbit(p, mood, level, t, blink):
+def tv_set(p, mood, level, t, blink):
     """A small TV set with antenna ears that perk up when he's listening."""
     up = {"listen": 1, "live": 1, "talk": 0.6, "think": 0.35}.get(mood, 0.15)
     wig = math.sin(t * 5) * (2 if mood in ("listen", "live", "talk") else 0.6)
@@ -178,7 +189,7 @@ def rabbit(p, mood, level, t, blink):
         p.box(75, 92, 80, 98, 1, fill=(255, 255, 255), line=INK, w=1)
 
 
-def doll(p, mood, level, t, blink):
+def baby(p, mood, level, t, blink):
     """The word itself: a pupsik is a little baby doll. One curl, big cheeks, and a pacifier for thinking."""
     skin, shade, cheek = (255, 206, 172), (240, 170, 134), (255, 134, 130)
     p.box(56, 104, 104, 134, 10, fill=(255, 236, 246))
@@ -218,7 +229,7 @@ def doll(p, mood, level, t, blink):
         smile(p, 80, 89, 12, (150, 30, 50), 3)
 
 
-def fuzz(p, mood, level, t, blink):
+def monster(p, mood, level, t, blink):
     """A shaggy thing that lives behind the couch. Mismatched eyes and one good tooth."""
     fur, dark, nose = (124, 84, 214), (88, 52, 170), (255, 166, 60)
     puff = 2 + (3 * level if mood == "talk" else 1.2 * math.sin(t * 2))
@@ -248,15 +259,23 @@ def fuzz(p, mood, level, t, blink):
         p.poly((67, 89, 75, 89, 71, 97), (255, 255, 255))
     elif mood == "think":
         p.curve(68, 97, 78, 89, 94, 95, INK, 3.4)
+    elif mood == "sleep":
+        breath = 0.5 + 0.5 * math.sin(t * 1.6)
+        p.oval(82, 96, 6 + 2 * breath, 3 + 4 * breath, fill=(60, 16, 50))
+        p.oval(92, 84, 2 + 7 * breath, 2 + 7 * breath, fill=(170, 220, 255), line=(225, 245, 255), w=1)
     elif mood == "listen":
         p.oval(81, 95, 6, 4 + 5 * level, fill=(60, 16, 50))
     else:
         smile(p, 80, 88, 23, INK, 3.4)
+        if mood == "idle" and antics(t)[1]:
+            wag = 3 * math.sin(t * 14)
+            p.box(79 + wag * 0.4, 98, 93 + wag, 113, 6, fill=(255, 110, 140))
+            p.line((86 + wag * 0.7, 100, 86 + wag, 107), (214, 70, 108), 1.6)
         p.poly((66, 94, 74, 97, 68, 103), (255, 255, 255))
 
 
 BACK = {"tv": ((22, 92, 104), (28, 110, 122)), "baby": ((52, 62, 150), (64, 76, 170)), "monster": ((196, 214, 66), (182, 200, 52))}
-DRAW = {"tv": rabbit, "baby": doll, "monster": fuzz}
+DRAW = {"tv": tv_set, "baby": baby, "monster": monster}
 
 
 def backdrop(d, style, t):
@@ -280,9 +299,12 @@ def backdrop(d, style, t):
                 d.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill=b)
 
 
-def paint_character(d, style, mood, level, t, blink, small=False):
+def paint_character(d, style, mood, level, t, blink, small=False, jump=0.0):
     backdrop(d, style, t)
     bob = -2.5 * abs(math.sin(t * 7)) * min(1, level * 2) if mood == "talk" else 0.8 * math.sin(t * 1.8)
+    bob -= 14 * jump
+    if style == "monster" and mood == "idle":
+        bob += antics(t)[0]
     DRAW[style](Pen(d, 0.8 if small else 1.0, -13 if small else 0, bob), mood, level, t, blink)
 
 
@@ -299,6 +321,7 @@ class Face:
         d = ((xx - W / 2) / (W / 2)) ** 4 + ((yy - H / 2) / (H / 2)) ** 4
         self.tube = scan * np.clip(1.15 - 0.55 * d, 0, 1)[..., None]
         self.tube_soft = (0.35 + 0.65 * scan) * np.clip(1.12 - 0.5 * d, 0, 1)[..., None]   # keeps the colors bright
+        self.busy_at, self.woke_at = time.time(), 0.0
         self.wear(style)
 
     def wear(self, style):
@@ -306,6 +329,7 @@ class Face:
         style = style if style in STYLES else "classic"
         if style != self.style:
             self.style, self.born = style, time.time()
+            self.busy_at = self.born
 
     def eyes(self, d, y, h, dx=0, color=GLOW):
         for x in (52, 108):
@@ -359,11 +383,26 @@ class Face:
         blink = 0 <= t - self.next_blink < 0.13
         if t - self.next_blink >= 0.13:
             self.next_blink = t + random.uniform(2, 5)
+        # nobody around for a while: he nods off, and jumps when someone wakes him
+        if mood != "idle":
+            if t - self.busy_at > NAP:
+                self.woke_at = t
+            self.busy_at = t
+        elif t - self.busy_at > NAP:
+            mood, blink = "sleep", True
+        since = t - self.woke_at
+        jump = abs(math.sin(since * 9)) * (1 - since / 0.7) if 0 <= since < 0.7 else 0.0
         caption = wrap(text, 20)[-2:] if mood == "talk" and text else []
         big = Image.new("RGB", (W * 2, H * 2))
-        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, bool(caption))
+        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, bool(caption), jump)
         img = big.reduce(2)
+        if mood == "sleep":
+            img = img.point(lambda v: v // 2)
         d = ImageDraw.Draw(img)
+        if mood == "sleep":
+            for i in range(3):
+                up = (t * 0.25 + i / 3) % 1
+                d.text((116 + 28 * up + 3 * math.sin(up * 9), 46 - 38 * up), "Z", font=self.big if up > 0.5 else self.small, fill=(235, 240, 255), anchor="mm")
         if caption:
             top = H - 17 * len(caption) - 2
             d.rectangle((0, top, W, H), fill=(20, 14, 26))
