@@ -14,7 +14,7 @@ FILES = {"/": ("web.html", "text/html; charset=utf-8"), "/web.css": ("web.css", 
          "/web.js": ("web.js", "text/javascript; charset=utf-8"), "/icon.png": ("web-icon.png", "image/png"),
          "/apple-touch-icon.png": ("web-icon.png", "image/png"), "/apple-touch-icon-precomposed.png": ("web-icon.png", "image/png"),
          **{f"/{n}": (n, "font/woff2") for n in ("web-title.woff2", "web-title-ru.woff2", "web-text.woff2", "web-text-ru.woff2")},
-         **{f"/{n}": (n, "image/png") for n in ("web-monster-hat.png", "web-monster.png", "web-tv.png", "web-baby.png", "web-classic.png")}}
+         **{f"/{n}": (n, "image/png") for n in ("web-monster-hat.png", "web-monster.png", "web-tv.png", "web-carpet.png", "web-baby.png", "web-classic.png")}}
 VOICES = """Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina
 Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix
 Sadachbia Sadaltager Sulafat""".split()
@@ -22,8 +22,8 @@ YESNO, CLOCK = ("yes", "no"), re.compile(r"$|([01]\d|2[0-3]):[0-5]\d")
 # What the app may change, and what counts as a sensible value
 RULES = {
     "name": re.compile(r"[^\W_][\w '\-]{0,23}"), "voice": tuple(VOICES), "depth": (0, 30), "accent": ("none", "russian", "british", "french", "italian"),
-    "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "classic"), "hat": ("none", "ushanka"), "volume": (10, 100),
-    "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "daily_limit": (5, 1000),
+    "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "volume": (10, 100),
+    "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
     "web_search": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}

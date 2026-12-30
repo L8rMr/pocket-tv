@@ -46,3 +46,9 @@ use Tailscale if you want it away from home.
 Say "show me what you see" to put his camera on his screen, and "show your face" to close it. It also closes by itself after two minutes.
 It works like a mirror, so ask him to flip it if you want to read writing. The picture on his screen stays on your own network. Google only gets pictures while he's
 listening to you, when the screen says REC or LIVE.
+
+## Talking over him
+
+Just start talking, and he stops. He takes his own voice out of what the mic hears (`overlap.py`), pauses for half a second if he thinks someone
+else is talking, and carries on if it was only him. If he keeps stopping for no reason, set `interrupt = name`, and say "Hey Poopsik" to cut him off.
+A tap on the button works too: one tap hushes him, and another ends the chat.

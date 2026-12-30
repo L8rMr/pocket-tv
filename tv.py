@@ -1,10 +1,11 @@
 """Pocket TV. Hold the button, ask, and let go. Or tap it once to stay on, and tap again to stop.
 Or say "Hey Poopsik" and just talk."""
-import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, subprocess, sys, threading, time, wave
+import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, signal, subprocess, sys, threading, time, wave
 from pathlib import Path
 from google import genai
 from google.genai import types
 from link import Link
+from overlap import Overlap
 from screen import STYLES, Face, Panel, card, fit, viewfinder
 
 HERE = Path(__file__).resolve().parent
@@ -113,7 +114,8 @@ def tools(more=(), search=False):
           "Never pick spicy for a child.",
           parameters=S(type=T.OBJECT, required=["attitude"], properties={"attitude": S(type=T.STRING, enum=list(ATTITUDES))})),
         F(name="set_face", description="Change the face on your screen. tv is a small orange television with antenna ears, "
-          "baby is a doll with one curl, monster is purple and furry, and classic is two green eyes. "
+          "baby is a doll with one curl, monster is purple and furry, carpet is a tired uncle with a mustache who takes up a whole Russian wall carpet, "
+          "in a tracksuit, with a cigarette, and classic is two green eyes. "
           "If they just say 'change your face', pick a different one from the one you have.",
           parameters=S(type=T.OBJECT, required=["face"], properties={"face": S(type=T.STRING, enum=list(STYLES))})),
         F(name="set_hat", description="Put your big Russian fur hat, an ushanka, on or take it off. Only your monster face can wear it.",
@@ -229,6 +231,17 @@ class Speaker:
             return
         await asyncio.sleep(max(0, self.ends - time.monotonic() - 0.25))
 
+    def pause(self):
+        """Stops him mid-word, with nothing lost."""
+        if self.p.returncode is None:
+            self.p.send_signal(signal.SIGSTOP)
+        self.paused = time.monotonic()
+
+    def resume(self):
+        if self.p.returncode is None:
+            self.p.send_signal(signal.SIGCONT)
+        self.ends += time.monotonic() - self.paused
+
     async def finish(self):
         self.p.stdin.close()
         await self.p.wait()
@@ -311,6 +324,7 @@ class TV:
         self.want_mic = False
         self.asked_first, self.heard_at = {}, 0.0   # for the two commands that need a yes
         self.after = self.old_voice = None
+        self.over, self.wake, self.misses, self.skip_since = Overlap(), None, 0, 0.0      # for talking over him
         self.eyes, self.eye_lock = set(), asyncio.Lock()    # who needs the camera right now
         self.view, self.view_until, self.view_task, self.view_ready = None, 0.0, None, asyncio.Event()
 
@@ -519,6 +533,8 @@ class TV:
             self.speaker.rate = voice_rate(self.cfg)
             await self.speaker.open()
             self.hush = 0.0
+            self.over.start()
+            self.misses = 0
         if self.watch:
             self.watch.cancel()
             self.watch = None
@@ -531,7 +547,10 @@ class TV:
                 return
             self.level = loudness(bit)
             # sound goes out a little ahead of time, so his mouth waits for it
-            self.mouth.append((max(getattr(s, "ends", 0), time.monotonic()), self.level))
+            at = max(getattr(s, "ends", 0), time.monotonic())
+            self.mouth.append((at, self.level))
+            if self.live:
+                self.over.play(bit, at, s.rate)
             await s.play(bit)
 
     def level_now(self):
@@ -569,6 +588,43 @@ class TV:
             if s:
                 await s.stop()
         self.speaker = None
+
+    async def cut_in(self, heard=()):
+        """You talked over him, so he stops and listens. heard is what you've said so far."""
+        if self.speaker:                    # the rest of that answer is still on its way
+            self.skip_old, self.skip_since = True, time.monotonic()
+        await self.shut_up()
+        self.mood, self.level, self.text = "live", 0.0, ""
+        self.mouth.clear()
+        self.last_used = self.heard_at = time.time()
+        for pcm in heard:
+            if self.session:
+                await self.hear(pcm)
+
+    async def is_it_you(self, mic, recent, room):
+        """He stops for half a second. If the room is still loud, it wasn't his own voice."""
+        s = self.speaker or getattr(self, "playing_out", None)
+        if not s or not hasattr(s, "pause"):
+            return False
+        s.pause()
+        heard, loud, enough = list(recent), 0, max(0.03, (min(room) if room else 0) * 2.5)
+        for i in range(7):
+            pcm = await mic.read()
+            heard.append(pcm)
+            if i >= 3:                      # by now the last of his voice has left the speaker
+                loud += loudness(pcm) > enough
+        if loud >= 2:
+            self.over.right()
+            say_log("   You talked over him, so he stopped.")
+            await self.cut_in(heard)
+            return True
+        s.resume()
+        gone = time.monotonic() - s.paused
+        self.over.shift(gone)
+        self.mouth = collections.deque(((at + gone if at > s.paused else at, x) for at, x in self.mouth), maxlen=60)
+        self.over.wrong(time.monotonic())
+        self.misses += 1
+        return False
 
     def remember(self):
         """Keeps a written record of the chat on this Pi, if you've turned that on."""
@@ -642,7 +698,7 @@ class TV:
         if "models" in changes:
             self.model = None
             self.silent.clear()
-        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "listen_seconds", "live_minutes", "daily_limit"}:
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "listen_seconds", "live_minutes", "daily_limit"}:
             await self.refresh()
 
     # ---- things it can do to itself when you ask
@@ -954,6 +1010,7 @@ class TV:
         self.last_used, drops, joins, spoken = time.time(), 0, 0, 0
         mic, pics, opened = ears or Ears(self.Mic()), None, bool(ears)
         early = list(early)                 # what you said right after its name
+        recent, talking = collections.deque(maxlen=5), False
         room, asked = collections.deque(before, maxlen=20), 0.0     # so it knows how quiet your room is
         problem = None
         try:
@@ -995,9 +1052,30 @@ class TV:
                     continue
                 pcm = early.pop(0) if early else await mic.read()
                 now = time.monotonic()
+                if self.skip_old and now - self.skip_since > 10:
+                    self.skip_old = False
                 if self.mood == "talk":     # don't let it hear itself through the speaker
                     quiet_until = now + 0.5
                     self.last_used, asked, spoken = time.time(), 0.0, 0
+                    how = self.cfg.get("interrupt", "voice")
+                    stranger = how == "voice" and self.over.hear(pcm, now)
+                    recent.append(self.over.last_clean if how == "voice" else pcm)
+                    named = False
+                    if how != "no" and self.wake and mic.q.qsize() < 5:
+                        if not talking:
+                            self.wake.fresh()
+                        named = await asyncio.to_thread(self.wake.heard, pcm)
+                    talking = True
+                    if named:
+                        say_log("   You said his name, so he stopped.")
+                        await self.cut_in()
+                        quiet_until, spoken = 0, 3
+                    elif stranger and self.misses < 2 and await self.is_it_you(mic, recent, room):
+                        quiet_until, spoken = 0, 3
+                        recent.clear()
+                else:
+                    talking = False
+                    recent.clear()
                 if now < quiet_until:
                     pcm = bytes(len(pcm))
                 else:
@@ -1008,6 +1086,8 @@ class TV:
                         self.last_used = time.time()
                     if room and self.level > max(0.02, min(room) * 1.5):
                         self.heard_at = time.time()
+                    if room and self.level < max(0.02, min(room) * 1.5):
+                        self.over.rest(pcm)
                     room.append(self.level)     # talking has gaps in it, a fan or a car doesn't
                 try:
                     if self.session:
@@ -1039,6 +1119,7 @@ class TV:
     # ---- waiting for its name, all on the Pi
     async def wait_for_name(self, wake):
         """Runs forever. Lets go of the mic whenever a question or a chat needs it."""
+        self.wake = wake                    # so his name also works while he's talking
         while True:
             busy = (self.want_mic or self.live or self.busy.locked() or self.answering or self.speaker
                     or getattr(self, "playing_out", None) or (self.live_task and not self.live_task.done())
@@ -1101,7 +1182,10 @@ class TV:
 
     def press(self):
         if self.live_task and not self.live_task.done():
-            self.live = False               # this tap means stop
+            if self.live and self.mood == "talk":       # the first tap hushes him, and he keeps listening
+                self.hushing = asyncio.create_task(self.cut_in())
+            else:
+                self.live = False           # this tap means stop
             return
         self.held.set()
         self.task = asyncio.create_task(self.pressed())
@@ -1136,6 +1220,7 @@ def paint(tv, panel, stop):
         if tv.mood != mood:
             mood, moved = tv.mood, t
         face.wear(tv.cfg.get("face", "tv"), tv.cfg.get("hat", "none") == "ushanka")
+        face.tame = attitude(tv.cfg) != "spicy"
         face.nap, face.captions = tv.cfg.getfloat("nap_minutes", 2) * 60, tv.cfg.getboolean("captions", True)
         shown = tv.link.card if tv.link else None
         if shown and shown[2] > t:

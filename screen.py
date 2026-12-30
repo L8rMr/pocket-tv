@@ -79,7 +79,7 @@ def wrap(text, width):
 # ---- his characters. Each is drawn at double size, so the edges come out smooth
 INK = (38, 24, 44)
 NAP = 120     # seconds with nobody talking to him before he falls asleep
-STYLES = ("tv", "baby", "monster", "classic")
+STYLES = ("tv", "baby", "monster", "carpet", "classic")
 
 
 class Pen:
@@ -332,12 +332,182 @@ def monster(p, mood, level, t, blink, hat=False):
         ushanka(p, mood, level, t)
 
 
+def rug():
+    """A red wall carpet, the kind that hung over every sofa in the USSR. Drawn once, then reused."""
+    img = Image.new("RGB", (W * 2, H * 2), (188, 52, 54))
+    d = ImageDraw.Draw(img)
+    dark, gold, navy, cream = (164, 38, 46), (222, 160, 74), (40, 44, 92), (240, 218, 176)
+
+    def gem(x, y, r, fill):
+        d.polygon((x - r, y, x, y - r, x + r, y, x, y + r), fill=fill)
+    for y in range(0, 257, 32):
+        for x in range(0, 321, 40):
+            gem(x + (20 if y // 32 % 2 else 0), y, 13, dark)
+            gem(x + (20 if y // 32 % 2 else 0), y, 5, (188, 52, 54))
+    d.rectangle((0, 0, 319, 255), outline=navy, width=20)
+    d.rectangle((20, 20, 299, 235), outline=gold, width=3)
+    d.rectangle((25, 25, 294, 230), outline=dark, width=3)
+    for i in range(16):
+        for x, y in ((10 + i * 20, 10), (10 + i * 20, 245)):
+            gem(x, y, 7, gold if i % 2 else cream)
+    for i in range(1, 12):
+        for x in (10, 309):
+            gem(x, 10 + i * 21.4, 7, gold if i % 2 else cream)
+    return img
+
+
+RUG = rug()
+
+
+def bits(t):
+    """What the carpet does when he's bored. Gives the name of the bit, and how many seconds into it he is."""
+    c = t % 58
+    for name, start, end in (("smoke", 5, 17), ("tea", 21, 29), ("lost", 33, 40), ("cap", 43, 49), ("wink", 52, 55)):
+        if start < c < end:
+            return name, c - start, end - c
+    return "", 0.0, 0.0
+
+
+def carpet(p, mood, level, t, blink, tame=False):
+    """The carpet himself: a tired uncle who takes up the whole wall, in a market-stall tracksuit with one stripe too many."""
+    m, white, brow, brown = p.m, (255, 250, 232), (44, 28, 34), (112, 66, 40)
+    act, since, left = bits(m.idle) if mood == "idle" else ("", 0, 0)
+    talk = mood == "talk"
+    puffing = act == "smoke" or (mood in ("talk", "live") and int(t / 45) % 2 == 0)
+    cig = m.to("cig", 1.0 if puffing else 0.0, 0.16)
+    tea = m.to("tea", 1.0 if act == "tea" else 0.0, 0.2)
+    cap = m.to("cap", 1.0 if act == "cap" or mood in ("listen", "live", "talk") else 0.0, 0.16)
+    sip = m.to("sip", 1.0 if act == "tea" and 2.5 < since < 5.5 else 0.0, 0.15)
+    drag = m.to("drag", 1.0 if act == "smoke" and since % 4 < 1.1 else 0.0, 0.15)
+
+    # his tracksuit, zipped right up
+    z = 3 * level if talk else 0
+    p.poly((14, 134, 26, 116 - z, 62, 110 - z, 80, 122, 98, 110 - z, 134, 116 - z, 146, 134), (28, 34, 60))
+    for s in (-1, 1):
+        for i in range(4):
+            x = 80 + s * (32 + i * 7)
+            p.line((x, 113.5 - z + i * 0.9, x + s * 3, 134), white, 2.6)
+        p.poly((80, 124, 80 + s * 19, 107 - z, 80 + s * 25, 112 - z, 80 + s * 4, 134), (44, 54, 92))
+    p.line((80, 123, 80, 134), (214, 214, 220), 2)
+
+    # eyes, half shut, because nothing impresses him
+    lx, ly = look(mood, t)
+    lx, ly = m.to("lx", lx * 1.6, 0.07), m.to("ly", ly * 1.4, 0.07)
+    lid = {"listen": 0.06, "live": 0.2, "think": 0.42, "sleep": 1.0}.get(mood, 0.36)
+    lid = m.to("lid", 1.0 if blink else max(lid, sip * 0.95, drag * 0.72), 0.04)
+    for s in (-1, 1):
+        x, y, r = 80 + s * 34, 47, 23 if s < 0 else 20
+        if act == "lost" and s > 0:                  # one eye wanders off along the wall, and the other goes looking for it
+            k = min(1, since / 1.2, left / 1.2)
+            a = since * 1.5
+            x, y = x + k * (26 * math.sin(a) - 8), y + k * (30 * math.sin(a * 0.7))
+        elif act == "lost":
+            lx, ly = 8 * math.sin(since * 1.5), 5 * math.sin(since * 1.05)
+        shut = m.to("winky", 1.0 if act == "wink" and s > 0 and since < 1.6 else 0.0, 0.05) if s > 0 else 0.0
+        shut = max(lid, shut)
+        p.oval(x, y, r + 2.4, r + 2.4, fill=brow)
+        p.oval(x, y, r, r, fill=white)
+        p.oval(x + lx, y + 3 + ly, r * 0.44, r * 0.46, fill=brown)
+        p.oval(x + lx, y + 3 + ly, r * 0.24, r * 0.26, fill=INK)
+        p.oval(x + lx - 3, y + ly - 0.5, 2.4, 2.4, fill=(255, 255, 255))
+        edge = y - r + 2 * r * shut                  # heavy lids, and bags underneath
+        pts = []
+        for i in range(21):
+            a = math.pi * (1 + i / 20)
+            pts += [x + (r + 0.6) * math.cos(a), y + (r + 0.6) * math.sin(a)]
+        if edge < y:
+            half = math.sqrt(max(0, r * r - (y - edge) ** 2))
+            q = [v for i in range(0, len(pts), 2) if pts[i + 1] <= edge + 0.6 for v in pts[i:i + 2]]
+            if len(q) >= 6:
+                p.poly(q, (214, 104, 84))
+        else:
+            half = math.sqrt(max(0, r * r - (edge - y) ** 2))
+            low = [v for i in range(21) for v in (x + r * math.cos(math.pi * i / 20), min(edge, y + r * math.sin(math.pi * i / 20)))]
+            p.poly(pts + low, (214, 104, 84))
+        p.line((x - half, edge, x + half, edge), brow, 2.6)
+        p.curve(x - r * 0.7, y + r + 5, x, y + r + 10, x + r * 0.7, y + r + 5, (140, 30, 40), 2)
+        # brows like two caterpillars
+        up = {"listen": -8, "live": -5, "think": 3 * s + 1, "sleep": 3}.get(mood, 0) - (7 * level if talk else 0) - (4 * abs(math.sin(since * 9)) if act == "wink" else 0)
+        up, tilt = m.to(f"up{s}", up, 0.06), m.to(f"tilt{s}", {"think": 5, "listen": -3}.get(mood, 1.5), 0.08)
+        bx, by = 80 + s * 34, 47 - (23 if s < 0 else 20) - 4 + up
+        for i in range(9):
+            k = i / 8
+            q = 0.7 * math.sin(t * 5 + i * 1.9)
+            p.oval(bx - s * 22 + s * 44 * k, by + tilt * (0.5 - k) * 2 + 4 * (k - 0.5) ** 2 * 5 + q, 5.2, 4.6 - 1.2 * k, fill=brow)
+
+    # potato nose, mouth, gold tooth, and the mustache over all of it
+    lip = lips(p, "think" if act == "tea" and sip > 0.5 else mood, level, t, 80, 93, 25, INK, (62, 14, 34), (236, 92, 112), 3.6)
+    open_up = m.now.get("gape", 0)
+    if mood not in ("listen", "sleep", "think") and sip < 0.4 and (open_up > 0.2 or act in ("wink", "cap")):
+        (ax, ay), (bx, by) = lip(0.56), lip(0.76)
+        p.poly((ax, ay - 1, bx, by - 1, bx - 0.8, by + 6, ax + 0.8, ay + 6), (255, 204, 74))
+        glint = abs(math.sin(t * 2.6)) ** 8 * 6
+        if glint > 1:
+            gx, gy = (ax + bx) / 2 + 2, ay + 2
+            p.line((gx - glint, gy, gx + glint, gy), (255, 255, 240), 1.2)
+            p.line((gx, gy - glint, gx, gy + glint), (255, 255, 240), 1.2)
+    twitch = m.to("twitch", 3 * math.sin(t * 9) if mood == "think" else 2.4 * level if talk else 1.2 * math.sin(t * 1.6) if mood == "sleep" else 0, 0.05)
+    for s in (-1, 1):
+        for i in range(8):
+            k = i / 7
+            p.oval(80 + s * (3 + 27 * k), 84 + 7 * k * k - 3 * math.sin(k * 3) - twitch * k * (s if mood == "think" else 1), 6.2 - 3.4 * k, 5.4 - 2.6 * k, fill=brow)
+    p.oval(80, 73, 13, 11.5, fill=(176, 44, 50))
+    p.oval(80, 72, 12, 10.5, fill=(236, 116, 96))
+    p.oval(76, 68, 3.6, 2.6, fill=(255, 190, 170))
+
+    if cig > 0.03:                                   # a cigarette, or a lollipop when he has to behave
+        jaw = 5 * open_up + (1.5 * math.sin(t * 7) if talk else 0)
+        x, y = 96 + 30 * (1 - cig) * 2, 93 + jaw
+        ex, ey = x + 25, y + 6 - 5 * drag
+        if tame:
+            p.line((x, y, ex, ey), white, 2.6)
+            p.oval(ex + 5, ey + 1, 8.5, 8.5, fill=(236, 72, 128))
+            p.curve(ex, ey + 1, ex + 5, ey - 7, ex + 10, ey + 1, (255, 190, 214), 2)
+        else:
+            p.line((x, y, ex, ey), white, 5)
+            p.line((x, y, x + 8, y + 2), (228, 158, 84), 5)
+            p.oval(ex + 1, ey, 3.2, 3.2, fill=(255, 120 + int(90 * drag), 50))
+            for i in range(5):                       # smoke that curls up the wall
+                k = (t * 0.34 + i / 5) % 1
+                r = 2 + 6 * k
+                c = tuple(int(a + (b - a) * k) for a, b in zip((236, 230, 226), (196, 74, 74)))
+                p.oval(ex + 3 + 6 * math.sin(k * 7 + i), ey - 6 - 62 * k, r, r * 0.8, fill=c)
+            if act == "smoke" and since % 4 > 1.5:   # and one good smoke ring
+                k = min(1, (since % 4 - 1.5) / 2.2)
+                r = 4 + 15 * k
+                p.oval(74 - 26 * k, 96 - 46 * k, r, r * 0.62, line=(236, 226, 222), w=2.8 * (1 - k) + 0.6)
+
+    if tea > 0.03:                                   # tea in a glass, in its proper metal holder
+        x, y = 80, 150 - 34 * tea - 17 * sip
+        for i in range(3):
+            k = (t * 0.5 + i / 3) % 1
+            p.curve(x - 8 + i * 8, y - 8 - 22 * k, x - 4 + i * 8 + 5 * math.sin(t * 3 + i), y - 14 - 22 * k, x - 8 + i * 8, y - 20 - 22 * k, (240, 214, 204), 2)
+        p.box(x - 14, y - 12, x + 14, y + 26, 3, fill=(206, 104, 34))
+        p.box(x - 14, y - 12, x + 14, y - 6, 2, fill=(236, 226, 214))
+        p.box(x - 16, y + 4, x + 16, y + 28, 4, fill=(190, 196, 206))
+        p.line((x + 16, y + 8, x + 25, y + 10, x + 25, y + 20, x + 16, y + 23), (190, 196, 206), 3.6)
+        for i in range(3):
+            p.oval(x - 9 + i * 9, y + 15, 2.6, 4.4, fill=(120, 128, 146))
+
+    if cap > 0.03:                                   # a flat cap that drops in from above
+        y = -34 + 40 * cap + (4 * math.sin(since * 6) if act == "cap" else -5 * level if talk else 0)
+        tip = 5 * math.sin(since * 2) if act == "cap" else 0
+        p.poly((36, y + 4 + tip, 52, y - 12, 80, y - 17, 110, y - 12, 126, y + 4 - tip, 122, y + 10 - tip, 40, y + 10 + tip), (96, 98, 108))
+        for i in range(5):
+            p.line((50 + i * 15, y - 9 + abs(i - 2) * 1.5, 47 + i * 16.5, y + 7), (120, 122, 132), 1.6)
+        p.curve(38, y + 8 + tip, 80, y + 19, 124, y + 8 - tip, (62, 64, 74), 7)
+        p.oval(80, y - 17, 3.4, 2.4, fill=(62, 64, 74))
+
+
 BACK = {"tv": ((22, 92, 104), (28, 110, 122)), "baby": ((52, 62, 150), (64, 76, 170)), "monster": ((196, 214, 66), (182, 200, 52))}
-DRAW = {"tv": tv_set, "baby": baby, "monster": monster}
+DRAW = {"tv": tv_set, "baby": baby, "monster": monster, "carpet": carpet}
 
 
 def backdrop(d, style, t):
     """Slow diagonal stripes, stars, or dots, so the set is never quite still."""
+    if style == "carpet":
+        d._image.paste(RUG)
+        return
     a, b = BACK[style]
     d.rectangle((0, 0, 320, 256), fill=a)
     s = (t * 6) % 64
@@ -357,7 +527,7 @@ def backdrop(d, style, t):
                 d.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill=b)
 
 
-def paint_character(d, style, mood, level, t, blink, small=0.0, jump=0.0, hat=False, motion=None):
+def paint_character(d, style, mood, level, t, blink, small=0.0, jump=0.0, hat=False, motion=None, tame=False):
     """small goes from 0 to 1 as he makes room for his words."""
     backdrop(d, style, t)
     m = motion or Motion()
@@ -365,8 +535,8 @@ def paint_character(d, style, mood, level, t, blink, small=0.0, jump=0.0, hat=Fa
     bob = m.to("bob", bob, 0.05) - 14 * jump
     if style == "monster" and mood == "idle":
         bob += antics(m.idle)[0]
-    more = {"hat": True} if style == "monster" and hat else {}
-    (a, da), (b, db) = ((0.9, 6), (0.76, -11)) if more else ((1.0, 0), (0.8, -13))      # room for the hat
+    more = {"hat": True} if style == "monster" and hat else {"tame": tame} if style == "carpet" else {}
+    (a, da), (b, db) = ((0.9, 6), (0.76, -11)) if style == "monster" and more else ((1.0, 2), (0.84, -12)) if more else ((1.0, 0), (0.8, -13))      # room for the hat
     pen = Pen(d, a + (b - a) * small, da + (db - da) * small, bob)
     pen.m = m
     DRAW[style](pen, mood, level, t, blink, **more)
@@ -376,7 +546,7 @@ class Face:
     """Draws one frame for a mood. level is loudness, 0 to 1."""
 
     def __init__(self, style="classic"):
-        self.style, self.hat, self.nap, self.captions = None, False, NAP, True
+        self.style, self.hat, self.nap, self.captions, self.tame = None, False, NAP, True, False
         self.motion, self.drawn, self.words = Motion(), time.time(), []
         self.small, self.big = font(12), font(16)
         self.next_blink, self.born = time.time() + 2, time.time()
@@ -464,7 +634,7 @@ class Face:
         small = self.motion.to("small", 1.0 if caption else 0.0, 0.1)
         self.words = caption or self.words      # the bar slides away with its words still on it
         big = Image.new("RGB", (W * 2, H * 2))
-        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, small, jump, self.hat, self.motion)
+        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, small, jump, self.hat, self.motion, self.tame)
         img = big.reduce(2)
         if mood == "sleep":
             img = img.point(lambda v: v // 2)

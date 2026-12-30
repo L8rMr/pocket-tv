@@ -188,7 +188,7 @@ const PAGES = {
     ];
   },
   character() {
-    const s = S.settings, looks = [["monster", "ushanka", "Uncle", "monster-hat"], ["monster", "none", "Monster", "monster"], ["tv", null, "Little TV", "tv"], ["baby", null, "Baby", "baby"], ["classic", null, "Green eyes", "classic"]];
+    const s = S.settings, looks = [["carpet", null, "Carpet", "carpet"], ["monster", "ushanka", "Uncle", "monster-hat"], ["monster", "none", "Monster", "monster"], ["tv", null, "Little TV", "tv"], ["baby", null, "Baby", "baby"], ["classic", null, "Green eyes", "classic"]];
     const faces = h(".faces", { role: "group", "aria-label": "His face" }, looks.map(([face, hat, name, pic]) => h("button", {
       type: "button", "aria-pressed": String(s.face === face && (hat === null || s.hat === hat)), onclick: e => {
         for (const b of faces.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
@@ -222,6 +222,7 @@ const PAGES = {
     return [
       panel("Listening", toggle("wake", `Wake up to “Hey Poopsik”`, "He listens for this on the Pi itself. Nothing goes to Google until he hears it."),
         choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Pick Hard if he wakes up by mistake."),
+        choose("interrupt", "Cut him off by", [["voice", "Talking"], ["name", "His name"], ["no", "Button only"]], "If he keeps stopping for no reason, pick His name."),
         range("listen_seconds", "Keeps listening after he answers", 2, 15, 1, sec), range("live_minutes", "Stays on after a button tap", 1, 60, 1, min, "Counts quiet time only.")),
       panel("Screen and camera", toggle("captions", "Show his words"), range("nap_minutes", "Falls asleep after", 1, 30, 1, min), range("viewfinder_minutes", "Viewfinder closes after", 1, 30, 1, min), toggle("mirror", "Flip the viewfinder like a mirror", "Turn this off to read writing in it."), toggle("flip_screen", "Screen is upside down"),
         choose("camera_kind", "Camera colors", [["night", "Night camera"], ["normal", "Normal"]], "Yours sees infrared, so it needs Night camera."),
