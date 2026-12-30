@@ -24,10 +24,10 @@ RULES = {
     "name": re.compile(r"[^\W_][\w '\-]{0,23}"), "voice": tuple(VOICES), "depth": (0, 30), "accent": ("none", "russian", "british", "french", "italian"),
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "classic"), "hat": ("none", "ushanka"), "volume": (10, 100),
     "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "daily_limit": (5, 1000),
-    "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
+    "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
     "web_search": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
-NEEDS_RESTART = {"wake", "wake_level", "camera_rotation", "flip_screen"}
+NEEDS_RESTART = {"camera_kind", "wake", "wake_level", "camera_rotation", "flip_screen"}
 LOCK = threading.RLock()
 
 
@@ -463,6 +463,8 @@ def do(q, me):
         return ask(what)
     if what == "say":
         return ask("say", text=str(q.get("text", ""))[:600], exact=bool(q.get("exact")), timeout=40)
+    if what == "view":
+        return ask("view", on=bool(q.get("on")))
     if what == "photo":
         return ask("photo")
     if what == "mic":

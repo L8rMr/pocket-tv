@@ -499,6 +499,48 @@ class Face:
         return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
 
 
+def fit(img, rotation=0, mirror=False):
+    """Trims a camera picture to the shape of the screen."""
+    if rotation:
+        img = img.rotate(-rotation, expand=True)
+    if mirror:
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    w, h = img.size
+    k = min(w / W, h / H)
+    x, y = (w - W * k) / 2, (h - H * k) / 2
+    return img.resize((W, H), Image.Resampling.BILINEAR, box=(x, y, x + W * k, y + H * k))
+
+
+SMALL = font(12)
+
+
+def viewfinder(view, mood, level, text, t, live=False):
+    """What his camera sees, dressed up like an old camcorder."""
+    img = view.copy()
+    d = ImageDraw.Draw(img)
+    caption = wrap(text, 20)[-2:] if mood == "talk" and text else []
+    low = H - 17 * len(caption) - (8 if caption else 6)
+    for x, sx in ((6, 1), (W - 7, -1)):                 # corner marks, with a dark edge so they show on anything
+        for y, sy in ((6, 1), (low, -1)):
+            for color, w in (((20, 14, 26), 4), ((255, 252, 226), 2)):
+                d.line((x, y + 14 * sy, x, y, x + 14 * sx, y), fill=color, width=w, joint="curve")
+    word = "REC" if mood == "listen" else "LIVE" if live or mood == "live" else ""
+    if word:                                            # only while pictures and sound are going to Google
+        n = 40 if word == "REC" else 47
+        d.rounded_rectangle((W / 2 - n / 2, 4, W / 2 + n / 2, 20), 5, fill=(20, 14, 26))
+        d.ellipse((W / 2 - n / 2 + 5, 8, W / 2 - n / 2 + 13, 16), fill=RED)
+        d.text((W / 2 + 6, 12), word, font=SMALL, fill=(255, 255, 255), anchor="mm")
+    if mood == "think":
+        for i in range(3):
+            r = 3 + 1.5 * max(0, math.sin(t * 6 - i))
+            d.ellipse((W / 2 - 14 + i * 14 - r, 34 - r, W / 2 - 14 + i * 14 + r, 34 + r), fill=(255, 252, 226), outline=(20, 14, 26))
+    if caption:
+        d.rectangle((0, H - 17 * len(caption) - 2, W, H), fill=(20, 14, 26))
+        for i, line in enumerate(caption):
+            d.text((W / 2, H - 17 * len(caption) + 7 + i * 16), line, font=SMALL, fill=(255, 244, 214), anchor="mm")
+    return img
+
+
 def card(kind, words):
     """Something other than his face: the code for a new phone, or color bars for testing."""
     img = Image.new("RGB", (W, H), (38, 24, 44))

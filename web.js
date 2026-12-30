@@ -122,8 +122,9 @@ const MOODS = {
 const words = h("p.said"), status = h("p.status", { role: "status" }), shot = h("img", { alt: `What's on his screen`, hidden: true }), dark = h("div.off", {}, "Off");
 const bListen = btn("Listen", press(() => tell(S.him.live || S.him.mood === "talk" ? "stop" : "listen"))),
   bLook = btn("Look", press(async () => { go("home"); $("#look").replaceChildren(h("p.soft", { style: "margin-top:14px" }, "He's opening his eyes.")); try { const p = await tell("photo"); $("#look").replaceChildren(h("img.look", { src: "data:image/jpeg;base64," + p.jpg, alt: "What he sees right now" })); $("#look").scrollIntoView({ block: "nearest" }); } catch (e) { $("#look").replaceChildren(); throw e; } }), ".quiet"),
+  bView = btn("Viewfinder", press(async () => { const on = !S.him.view; await tell("view", { on }); await refresh(); return on; }, on => on ? "His camera is on his screen." : "His face is back."), ".quiet"),
   bPower = btn("Turn off", press(async () => { const on = S.on; await tell(on ? "off" : "on"); await refresh(); return on; }, on => on ? "He's off. The Pi is still on." : "He's waking up. Give him a minute."), ".quiet");
-const side = h("aside.side", {}, h(".tv", { "aria-hidden": "false" }, h(".glass", {}, shot, dark), h(".knobs", { "aria-hidden": "true" }, h(".dial"), h(".key"), h(".badge", {}, "")), h("i"), h("i")), status, h(".row", {}, bListen, bLook, bPower));
+const side = h("aside.side", {}, h(".tv", { "aria-hidden": "false" }, h(".glass", {}, shot, dark), h(".knobs", { "aria-hidden": "true" }, h(".dial"), h(".key"), h(".badge", {}, "")), h("i"), h("i")), status, h(".row", {}, bListen, bLook, bView, bPower));
 
 function patch() {
   names = S.settings.name; document.title = names;
@@ -131,7 +132,8 @@ function patch() {
   const mood = S.on ? S.him.mood || "starting" : "off";
   status.textContent = S.on ? (MOODS[mood] || MOODS.idle)() : "He's off.";
   bListen.textContent = S.him.live || mood === "talk" ? "Stop" : "Listen";
-  bListen.disabled = bLook.disabled = !S.on || mood === "starting";
+  bView.textContent = S.him.view ? "Show his face" : "Viewfinder";
+  bListen.disabled = bLook.disabled = bView.disabled = !S.on || mood === "starting";
   bPower.textContent = S.on ? "Turn off" : "Turn on"; bPower.className = "btn" + (S.on ? " quiet" : "");
   if (S.him.text && mood !== "error") seen = S.him.text;
   words.textContent = seen || "Nothing yet.";
@@ -221,8 +223,9 @@ const PAGES = {
       panel("Listening", toggle("wake", `Wake up to “Hey Poopsik”`, "He listens for this on the Pi itself. Nothing goes to Google until he hears it."),
         choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Pick Hard if he wakes up by mistake."),
         range("listen_seconds", "Keeps listening after he answers", 2, 15, 1, sec), range("live_minutes", "Stays on after a button tap", 1, 60, 1, min, "Counts quiet time only.")),
-      panel("Screen and camera", toggle("captions", "Show his words"), range("nap_minutes", "Falls asleep after", 1, 30, 1, min), toggle("flip_screen", "Screen is upside down"),
-        choose("camera_rotation", "Turn the camera picture", [["0", "None"], ["90", "90°"], ["180", "180°"], ["270", "270°"]], "This and the upside-down switch restart him, which takes about a minute.")),
+      panel("Screen and camera", toggle("captions", "Show his words"), range("nap_minutes", "Falls asleep after", 1, 30, 1, min), range("viewfinder_minutes", "Viewfinder closes after", 1, 30, 1, min), toggle("mirror", "Flip the viewfinder like a mirror", "Turn this off to read writing in it."), toggle("flip_screen", "Screen is upside down"),
+        choose("camera_kind", "Camera colors", [["night", "Night camera"], ["normal", "Normal"]], "Yours sees infrared, so it needs Night camera."),
+        choose("camera_rotation", "Turn the camera picture", [["0", "None"], ["90", "90°"], ["180", "180°"], ["270", "270°"]], "This, the camera colors, and the upside-down switch restart him, which takes about a minute.")),
       panel("Google", range("daily_limit", "Questions a day", 10, 300, 10, v => v, "A stuck button can't run up a bill past this."), h("p.soft#used", {}, `${S.used} of ${S.settings.daily_limit} used today`),
         h("details", { style: "margin-top:12px" }, h("summary", {}, "Google models, in the order he tries them"), h("", { style: "margin-top:8px" }, text("models", "Models", "Only change this if one stops working.", { autocapitalize: "none", spellcheck: false })))),
       panel("Chat history", toggle("history", "Keep a written record", "It stays on the Pi. Let people know if you turn this on, since it saves what they say, too."),

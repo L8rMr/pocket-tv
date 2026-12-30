@@ -218,7 +218,7 @@ class Link:
     async def command(self, q):
         tv, do = self.tv, q.get("do")
         if do == "state":
-            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek,
+            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view),
                     "alarms": self.alarms}
         if do == "screen":
             img, out = getattr(tv, "frame", None), io.BytesIO()
@@ -257,6 +257,14 @@ class Link:
         if do == "beep":
             await tv.chirp(660, 880, 1100, 880)
             return
+        if do == "view":                # he beeps, so nobody can open it quietly from another room
+            if q.get("on"):
+                if not tv.is_busy():
+                    await tv.chirp(1175)
+                await tv.viewfinder(True)
+            else:
+                await tv.viewfinder(False)
+            return
         if do == "photo":
             return {"jpg": base64.b64encode(await self.photo()).decode()}
         if do == "mic":
@@ -280,12 +288,11 @@ class Link:
         self.peek = True
         try:
             await tv.chirp(1175)
-            await asyncio.to_thread(tv.camera.start)
+            await tv.camera_on("app")
             await asyncio.sleep(1)
             return await asyncio.to_thread(tv.camera.photo)
         finally:
-            if not (tv.live or tv.held.is_set()):
-                await asyncio.to_thread(tv.camera.stop)
+            await tv.camera_off("app")
             self.peek = False
 
     async def mic_test(self):

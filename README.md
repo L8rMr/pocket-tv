@@ -40,3 +40,9 @@ It runs on the Pi and nowhere else. Keys and tokens stay in `~/.config/pocket-tv
 use Tailscale if you want it away from home.
 
 `web.py` is the app, `link.py` connects it to him, and `outside.py` is everything he reaches beyond the Pi.
+
+## The viewfinder
+
+Say "show me what you see" to put his camera on his screen, and "show your face" to close it. It also closes by itself after two minutes.
+It works like a mirror, so ask him to flip it if you want to read writing. The picture on his screen stays on your own network. Google only gets pictures while he's
+listening to you, when the screen says REC or LIVE.
