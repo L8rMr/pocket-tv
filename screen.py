@@ -76,10 +76,221 @@ def wrap(text, width):
     return lines + ([line] if line else [])
 
 
+# ---- his characters. Each is drawn at double size, so the edges come out smooth
+INK = (38, 24, 44)
+STYLES = ("tv", "baby", "monster", "classic")
+
+
+class Pen:
+    """Draws in screen units, with the whole face moved and scaled as one piece."""
+
+    def __init__(self, d, scale=1.0, dy=0.0, bob=0.0):
+        self.d, self.k, self.ox, self.oy = d, 2 * scale, 160 - 160 * scale, 128 - 128 * scale + 2 * (dy + bob)
+
+    def p(self, *xy):
+        return [v * self.k + (self.ox if i % 2 == 0 else self.oy) for i, v in enumerate(xy)]
+
+    def w(self, n):
+        return max(1, round(n * self.k))
+
+    def oval(self, x, y, rx, ry, fill=None, line=None, w=0):
+        self.d.ellipse(self.p(x - rx, y - ry, x + rx, y + ry), fill=fill, outline=line, width=self.w(w) if w else 0)
+
+    def box(self, x0, y0, x1, y1, r, fill=None, line=None, w=0):
+        self.d.rounded_rectangle(self.p(x0, y0, x1, y1), self.w(r), fill=fill, outline=line, width=self.w(w) if w else 0)
+
+    def line(self, pts, fill, w):
+        q = self.p(*pts)
+        self.d.line(q, fill=fill, width=self.w(w), joint="curve")
+        r = self.w(w) / 2
+        for x, y in ((q[0], q[1]), (q[-2], q[-1])):
+            self.d.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+
+    def curve(self, x0, y0, cx, cy, x1, y1, fill, w):
+        pts = []
+        for i in range(13):
+            t = i / 12
+            pts += [(1 - t) ** 2 * x0 + 2 * t * (1 - t) * cx + t * t * x1, (1 - t) ** 2 * y0 + 2 * t * (1 - t) * cy + t * t * y1]
+        self.line(pts, fill, w)
+
+    def poly(self, pts, fill):
+        self.d.polygon(self.p(*pts), fill=fill)
+
+
+def look(mood, t):
+    """Where the eyes point. They wander a little when nothing is going on."""
+    if mood == "think":
+        return 4 * math.sin(t * 2.2), -5
+    if mood == "listen" or mood == "live":
+        return 0, 0
+    if mood == "talk":
+        return 1.5 * math.sin(t * 1.7), 0
+    spot = random.Random(int(t / 2.6))
+    return spot.choice((-4, 0, 0, 0, 4)), spot.choice((-2, 0, 0, 2))
+
+
+def smile(p, x, y, w, color, thick, teeth=None):
+    p.curve(x - w, y, x, y + w * 0.9, x + w, y, color, thick)
+
+
+def mouth(p, x, y, w, level, dark, tongue):
+    """Opens with his voice."""
+    h = 3 + 14 * min(1, level * 1.6)
+    p.box(x - w, y - 3, x + w, y - 3 + h * 1.6, min(w, h * 0.8), fill=dark)
+    if h > 8:
+        p.oval(x, y - 6 + h * 1.6, w * 0.55, h * 0.3, fill=tongue)
+
+
+def rabbit(p, mood, level, t, blink):
+    """A small TV set with antenna ears that perk up when he's listening."""
+    up = {"listen": 1, "live": 1, "talk": 0.6, "think": 0.35}.get(mood, 0.15)
+    wig = math.sin(t * 5) * (2 if mood in ("listen", "live", "talk") else 0.6)
+    for s in (-1, 1):
+        bend = 0 if mood != "think" or s < 0 else 12
+        tx, ty = 80 + s * (22 + 18 * (1 - up)) + wig * s, 4 + 18 * (1 - up) + bend
+        p.curve(80 + s * 8, 34, 80 + s * 14, 14, tx, ty, (230, 232, 240), 2.4)
+        p.oval(tx, ty, 4, 4, fill=(255, 92, 120))
+    p.box(50, 112, 60, 124, 3, fill=(120, 52, 30))
+    p.box(100, 112, 110, 124, 3, fill=(120, 52, 30))
+    p.box(26, 30, 134, 116, 17, fill=(214, 98, 44))
+    p.box(33, 37, 127, 109, 14, fill=(255, 226, 168))
+    lx, ly = look(mood, t)
+    for x in (61, 99):
+        if blink:
+            p.curve(x - 10, 64, x, 70, x + 10, 64, INK, 3)
+            continue
+        big = 14 if mood in ("listen", "live") else 12.5
+        p.oval(x, 63, big, big + 2, fill=(255, 255, 255))
+        p.oval(x + lx, 64 + ly, 7, 8, fill=(46, 92, 190))
+        p.oval(x + lx, 64 + ly, 4, 5, fill=INK)
+        p.oval(x + lx - 2.4, 61 + ly, 1.9, 1.9, fill=(255, 255, 255))
+    lift = {"listen": 4, "live": 3, "talk": 2 + 3 * level}.get(mood, 0)
+    p.line((51, 45 - lift, 70, 43 - lift), (120, 52, 30), 4)
+    p.line((90, 43 - lift - (4 if mood == "think" else 0), 109, 45 - lift - (4 if mood == "think" else 0)), (120, 52, 30), 4)
+    if mood == "talk":
+        mouth(p, 80, 88, 15, level, (120, 24, 40), (255, 120, 130))
+    elif mood == "think":
+        p.curve(72, 93, 80, 88, 90, 93, INK, 3)
+    elif mood == "listen":
+        p.oval(80, 92, 5, 4 + 5 * level, fill=(120, 24, 40))
+    else:
+        smile(p, 80, 87, 17, INK, 3)
+        p.box(75, 92, 80, 98, 1, fill=(255, 255, 255), line=INK, w=1)
+
+
+def doll(p, mood, level, t, blink):
+    """The word itself: a pupsik is a little baby doll. One curl, big cheeks, and a pacifier for thinking."""
+    skin, shade, cheek = (255, 206, 172), (240, 170, 134), (255, 134, 130)
+    p.box(56, 104, 104, 134, 10, fill=(255, 236, 246))
+    for s in (-1, 1):
+        p.oval(80 + s * 47, 70, 9, 11, fill=shade)
+        p.oval(80 + s * 46, 70, 5, 7, fill=skin)
+    p.oval(80, 66, 46, 45, fill=skin)
+    sway = math.sin(t * 2.4) * (3 if mood in ("listen", "live", "talk") else 1)
+    p.curve(80, 24, 66 + sway, 6, 82 + sway, 6, (150, 84, 40), 4.5)
+    p.curve(82 + sway, 6, 96 + sway, 8, 87 + sway, 17, (150, 84, 40), 4.5)
+    lx, ly = look(mood, t)
+    for s in (-1, 1):
+        x = 80 + s * 19
+        p.oval(80 + s * 31, 82, 9.5, 7, fill=cheek)
+        if blink:
+            p.curve(x - 9, 64, x, 71, x + 9, 64, INK, 3)
+        else:
+            r = 11 if mood in ("listen", "live") else 9.5
+            p.oval(x + lx * 0.4, 64 + ly * 0.4, r, r + 2, fill=INK)
+            p.oval(x + lx * 0.7 - 3, 59.5 + ly * 0.6, 3.4, 3.8, fill=(255, 255, 255))
+            p.oval(x + lx * 0.7 + 4, 69 + ly * 0.6, 1.8, 1.8, fill=(150, 200, 255))
+        for i in (0, 1):
+            p.line((x + s * (8 + i * 2), 57 + i * 4, x + s * (13 + i * 2), 53 + i * 5), INK, 1.8)
+        lift = 4 if mood in ("listen", "live") else 3 * level if mood == "talk" else 0
+        p.curve(x - 7, 44 - lift, x, 40 - lift, x + 7, 44 - lift, (150, 84, 40), 2.6)
+    p.oval(80, 77, 3.5, 2.5, fill=shade)
+    if mood == "think":
+        suck = 1.5 * math.sin(t * 6)
+        p.oval(80, 93, 15 + suck, 9, fill=(70, 190, 220))
+        p.oval(80, 93, 6, 6, fill=(255, 224, 90))
+        p.oval(80, 103 + suck, 6, 6, line=(255, 224, 90), w=2.4)
+    elif mood == "talk":
+        mouth(p, 80, 91, 11, level, (150, 30, 50), (255, 130, 140))
+    elif mood == "listen":
+        p.oval(80, 93, 4.5, 4 + 4 * level, fill=(150, 30, 50))
+    else:
+        smile(p, 80, 89, 12, (150, 30, 50), 3)
+
+
+def fuzz(p, mood, level, t, blink):
+    """A shaggy thing that lives behind the couch. Mismatched eyes and one good tooth."""
+    fur, dark, nose = (124, 84, 214), (88, 52, 170), (255, 166, 60)
+    puff = 2 + (3 * level if mood == "talk" else 1.2 * math.sin(t * 2))
+    pts = []
+    for i in range(44):
+        a = i / 44 * 2 * math.pi
+        r = 1 + (0.13 if i % 2 else 0) + 0.02 * math.sin(i * 5.1 + t * 3)
+        pts += [80 + (50 + puff) * r * math.cos(a), 74 + (45 + puff) * r * math.sin(a)]
+    p.poly(pts, dark)
+    p.poly([v if i % 2 == 0 else v + 3 for i, v in enumerate(80 + (x - 80) * 0.93 if j % 2 == 0 else 74 + (x - 74) * 0.92 for j, x in enumerate(pts))], fur)
+    for s, h in ((-1, 0), (1, 5)):
+        p.poly((80 + s * 26, 38, 80 + s * 38, 44, 80 + s * (40 if mood in ("listen", "live") else 45), 14 + h), (255, 214, 120))
+    lx, ly = look(mood, t)
+    for x, y, r in ((61, 62, 17), (99, 58, 12)):
+        if blink:
+            p.oval(x, y, r, r, fill=dark)
+            p.line((x - r * 0.8, y + 2, x + r * 0.8, y + 2), INK, 3)
+            continue
+        g = 1.12 if mood in ("listen", "live") else 1
+        p.oval(x, y, r * g, r * g, fill=(255, 252, 226))
+        p.oval(x + lx * 1.1, y + ly, r * 0.46, r * 0.5, fill=INK)
+        p.oval(x + lx * 1.1 - r * 0.16, y + ly - r * 0.18, r * 0.15, r * 0.15, fill=(255, 255, 255))
+    p.oval(81, 76, 8, 6, fill=nose)
+    p.oval(78.5, 74, 2.4, 1.6, fill=(255, 220, 160))
+    if mood == "talk":
+        mouth(p, 80, 92, 21, level, (60, 16, 50), (255, 110, 140))
+        p.poly((67, 89, 75, 89, 71, 97), (255, 255, 255))
+    elif mood == "think":
+        p.curve(68, 97, 78, 89, 94, 95, INK, 3.4)
+    elif mood == "listen":
+        p.oval(81, 95, 6, 4 + 5 * level, fill=(60, 16, 50))
+    else:
+        smile(p, 80, 88, 23, INK, 3.4)
+        p.poly((66, 94, 74, 97, 68, 103), (255, 255, 255))
+
+
+BACK = {"tv": ((22, 92, 104), (28, 110, 122)), "baby": ((52, 62, 150), (64, 76, 170)), "monster": ((196, 214, 66), (182, 200, 52))}
+DRAW = {"tv": rabbit, "baby": doll, "monster": fuzz}
+
+
+def backdrop(d, style, t):
+    """Slow diagonal stripes, stars, or dots, so the set is never quite still."""
+    a, b = BACK[style]
+    d.rectangle((0, 0, 320, 256), fill=a)
+    s = (t * 6) % 64
+    if style == "tv":
+        for x in range(-320, 384, 64):
+            d.polygon((x + s, 256, x + 32 + s, 256, x + 288 + s, 0, x + 256 + s, 0), fill=b)
+    elif style == "baby":
+        for i in range(14):
+            x, y = (i * 83 + 20) % 320, (i * 57 + 14) % 256
+            r = 3 + 2 * math.sin(t * 2 + i)
+            d.polygon((x, y - r * 2, x + r * .6, y - r * .6, x + r * 2, y, x + r * .6, y + r * .6, x, y + r * 2, x - r * .6, y + r * .6,
+                       x - r * 2, y, x - r * .6, y - r * .6), fill=(255, 226, 130) if i % 3 == 0 else (130, 146, 230))
+    else:
+        for y in range(-1, 6):
+            for x in range(-1, 7):
+                cx, cy = x * 56 + (28 if y % 2 else 0), y * 52 + s * 52 / 64
+                d.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill=b)
+
+
+def paint_character(d, style, mood, level, t, blink, small=False):
+    backdrop(d, style, t)
+    bob = -2.5 * abs(math.sin(t * 7)) * min(1, level * 2) if mood == "talk" else 0.8 * math.sin(t * 1.8)
+    DRAW[style](Pen(d, 0.8 if small else 1.0, -13 if small else 0, bob), mood, level, t, blink)
+
+
 class Face:
     """Draws one frame for a mood. level is loudness, 0 to 1."""
 
-    def __init__(self):
+    def __init__(self, style="classic"):
+        self.style = None
         self.small, self.big = font(12), font(16)
         self.next_blink, self.born = time.time() + 2, time.time()
         scan = np.ones((H, W, 1), np.float32)
@@ -87,6 +298,14 @@ class Face:
         yy, xx = np.mgrid[0:H, 0:W]
         d = ((xx - W / 2) / (W / 2)) ** 4 + ((yy - H / 2) / (H / 2)) ** 4
         self.tube = scan * np.clip(1.15 - 0.55 * d, 0, 1)[..., None]
+        self.tube_soft = (0.35 + 0.65 * scan) * np.clip(1.12 - 0.5 * d, 0, 1)[..., None]   # keeps the colors bright
+        self.wear(style)
+
+    def wear(self, style):
+        """Changes the face. A new one switches on like an old TV."""
+        style = style if style in STYLES else "classic"
+        if style != self.style:
+            self.style, self.born = style, time.time()
 
     def eyes(self, d, y, h, dx=0, color=GLOW):
         for x in (52, 108):
@@ -102,6 +321,8 @@ class Face:
             d.text((W / 2, 16), "NO SIGNAL" if mood == "error" else "HELLO", font=self.big, fill=AMBER, anchor="mm")
             for i, line in enumerate(wrap(text, 20)[:6]):
                 d.text((W / 2, 38 + i * 15), line, font=self.small, fill=GLOW, anchor="mm")
+        elif self.style != "classic":
+            return self.character(mood, level, text, t, live)
         else:
             blink = 0 <= t - self.next_blink < 0.13
             if t - self.next_blink >= 0.13:
@@ -132,7 +353,33 @@ class Face:
                 d.text((136, 15), "LIVE", font=self.small, fill=RED, anchor="rm")
             for i, line in enumerate(caption):
                 d.text((W / 2, 107 + i * 14), line, font=self.small, fill=GLOW, anchor="mm")
-        a = np.asarray(img, np.float32) * self.tube
+        return self.glass(img, t, self.tube)
+
+    def character(self, mood, level, text, t, live):
+        blink = 0 <= t - self.next_blink < 0.13
+        if t - self.next_blink >= 0.13:
+            self.next_blink = t + random.uniform(2, 5)
+        caption = wrap(text, 20)[-2:] if mood == "talk" and text else []
+        big = Image.new("RGB", (W * 2, H * 2))
+        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, bool(caption))
+        img = big.reduce(2)
+        d = ImageDraw.Draw(img)
+        if caption:
+            top = H - 17 * len(caption) - 2
+            d.rectangle((0, top, W, H), fill=(20, 14, 26))
+            for i, line in enumerate(caption):
+                d.text((W / 2, top + 9 + i * 16), line, font=self.small, fill=(255, 244, 214), anchor="mm")
+        word = "REC" if mood == "listen" else "LIVE" if mood == "live" or live else ""
+        if word:
+            w = 47 if word == "LIVE" else 40
+            d.rounded_rectangle((W - 5 - w, 5, W - 5, 21), 5, fill=(20, 14, 26))
+            d.ellipse((W - 17, 9, W - 9, 17), fill=RED)
+            d.text((W - 20, 13), word, font=self.small, fill=(255, 255, 255), anchor="rm")
+        return self.glass(img, t, self.tube_soft)
+
+    def glass(self, img, t, tube):
+        """Scan lines, dark corners, and the old-TV switch-on."""
+        a = np.asarray(img, np.float32) * tube
         warm = t - self.born
         if warm < 0.5:  # the old-TV switch-on: a bright line that opens up
             half = max(1, int(H / 2 * (warm / 0.5) ** 2))

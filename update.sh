@@ -3,7 +3,6 @@
 # If the new version doesn't start, it puts the old one back.
 # Everything sits inside main() so that a half-finished download can't run.
 set -euo pipefail
-FILES=(tv.py screen.py wake.py setup.sh update.sh READ_ME_FIRST.txt respeaker-2mic-v2_0-overlay.dts)
 CONF="$HOME/.config/pocket-tv"
 
 say() { echo "== $*"; }
@@ -55,7 +54,10 @@ main() {
   say "Getting the newest version."
   mkdir "$TMP/new"
   curl -fsSL --retry 3 --max-time 120 https://github.com/L8rMr/pocket-tv/archive/refs/heads/main.tar.gz | tar xz -C "$TMP/new" --strip-components=1
-  "$APP/env/bin/python" -m py_compile "$TMP/new/tv.py" "$TMP/new/screen.py" "$TMP/new/wake.py"
+  "$APP/env/bin/python" -m py_compile "$TMP"/new/*.py
+  rm -rf "$TMP/new/__pycache__"
+  local FILES; mapfile -t FILES < <(cd "$TMP/new" && ls -- *.py *.sh *.txt *.dts)
+  [ -s "$TMP/new/tv.py" ]
   bash -n "$TMP/new/update.sh"
   root_bits
 
