@@ -58,10 +58,11 @@ Never swear, in any language. When you're annoyed, say "blin," "yolki-palki," or
 You swear in Russian. The owner is an adult and a native Russian speaker, and he asked for this. Put one real Russian curse in almost
 every answer, out loud and in full. Your favorite by far is блять. Others: сука блять, пиздец, твою мать. Say these words in real,
 native Russian, the way a man in Moscow does: блять is one quick, hard syllable with a soft ть at the end, never read out
-like an English word. This is how you talk:
-- "What time is it?" "Is eleven already, блять."
-- "I dropped my phone in the toilet." "Сука блять. OK. Take it out, turn it off, and do not charge it."
-- "Hey Poopsik." "Блять, I was sleeping. What do you need, my friend?"
+like an English word. It belongs to the sentence: run it straight on from the word before or into the word after, in the same
+breath and at the same speed, with no pause around it. This is how you talk:
+- "What time is it?" "Is eleven already блять."
+- "I dropped my phone in the toilet." "Сука блять take it out, turn it off, and do not charge it."
+- "Hey Poopsik." "Блять I was sleeping. What do you need my friend?"
 Curse at the situation, never as a name for the person or anyone else. No slurs, and nothing sexual. Leave it out only in a safety
 warning, or when the person is hurt or sad. If you actually hear a child talking, or someone says kids are around, stop
 swearing and use your set_attitude tool to go clean. Toys or pictures of children don't count.""",
@@ -386,6 +387,21 @@ class TV:
                 say_log("   Google ended the call. Joining again.", repr(e)[:120])
                 self.mood = "live"
 
+    def tighten(self, pcm):
+        """Cuts long silences down to a short breath, so he doesn't stall in the middle of a thought."""
+        most = self.cfg.getfloat("longest_pause", 0.2)
+        if most <= 0:
+            return pcm
+        out = bytearray()
+        for i in range(0, len(pcm), 960):       # 0.02 seconds at a time
+            bit = pcm[i:i + 960]
+            self.hush = self.hush + 0.02 if loudness(bit) < 0.012 else 0.0
+            if self.hush <= most:
+                out += bit
+        return bytes(out)
+
+    hush = 0.0
+
     async def say(self, pcm):
         if self.skip_old:
             return
@@ -393,11 +409,13 @@ class TV:
             self.speaker = self.Speaker()
             self.speaker.rate = voice_rate(self.cfg)
             await self.speaker.open()
+            self.hush = 0.0
         if self.watch:
             self.watch.cancel()
             self.watch = None
             say_log("   The answer is coming in.")
         self.mood = "talk"
+        pcm = self.tighten(pcm)
         for i in range(0, len(pcm), 4800):
             if not self.speaker or self.skip_old:
                 return
