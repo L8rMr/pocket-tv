@@ -6,7 +6,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="$HOME/pocket-tv"
 if [ "$SRC" != "$APP" ]; then
   mkdir -p "$APP"
-  for f in tv.py screen.py wake.py setup.sh update.sh respeaker-2mic-v2_0-overlay.dts; do cp "$SRC/$f" "$APP/$f"; done
+  for f in $(cd "$SRC" && ls -- *.py *.sh *.txt *.dts web.html web.css web.js web-*.png web-*.woff2); do cp "$SRC/$f" "$APP/$f"; done
   [ -f "$APP/settings.ini" ] || cp "$SRC/settings.ini" "$APP/settings.ini"
 fi
 cd "$APP"

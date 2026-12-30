@@ -4,10 +4,12 @@ import argparse, array, asyncio, collections, configparser, datetime, io, json, 
 from pathlib import Path
 from google import genai
 from google.genai import types
-from screen import STYLES, Face, Panel
+from link import Link
+from screen import STYLES, Face, Panel, card
 
 HERE = Path(__file__).resolve().parent
 KEY_FILE = Path.home() / ".config/pocket-tv/key"
+HISTORY_FILE = Path.home() / ".config/pocket-tv/history.jsonl"
 COUNT_FILE = Path.home() / ".config/pocket-tv/today.json"
 READY_FILE = Path.home() / ".config/pocket-tv/ready"            # update.sh waits for this
 RESULT_FILE = Path.home() / ".config/pocket-tv/update-result"   # update.sh leaves its news here
@@ -76,7 +78,22 @@ Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima
 Sadachbia Sadaltager Sulafat""".split()
 
 
-def tools():
+def clean_now(cfg, now=None):
+    """True during the hours you've set aside for no swearing."""
+    try:
+        a, b = (datetime.time.fromisoformat(cfg.get(k, "").strip()) for k in ("clean_from", "clean_to"))
+    except ValueError:
+        return False
+    now = now or datetime.datetime.now().time()
+    return a <= now < b if a <= b else now >= a or now < b
+
+
+def attitude(cfg):
+    a = cfg.get("attitude", "none").strip().lower()
+    return "clean" if a == "spicy" and clean_now(cfg) else a
+
+
+def tools(more=(), search=False):
     F, S, T = types.FunctionDeclaration, types.Schema, types.Type
     return [types.Tool(function_declarations=[
         F(name="set_volume", description="Make your voice louder or quieter, or set it to a number.",
@@ -104,7 +121,8 @@ def tools():
         F(name="go_to_sleep", description="Stop listening until they say your name again. For 'go to sleep', 'stop listening', or 'that's all'."),
         F(name="update_software", description="Get the newest version of your own software. Restarts you."),
         F(name="turn_off", description="Shut the whole TV down. Someone has to unplug it and plug it back in to start it again."),
-    ])]
+        *more,
+    ])] + ([types.Tool(google_search=types.GoogleSearch())] if search else [])
 
 
 def say_log(*words):
@@ -252,12 +270,14 @@ class TV:
         self.client = genai.Client(api_key=key, http_options=http_options or {"api_version": "v1beta"})
         self.count_file = count_file
         self.mood, self.text, self.level = "idle", "", 0.0
+        self.mouth = collections.deque(maxlen=60)
         self.session = self.ctx = self.reader = self.speaker = None
         self.answering = self.skip_old = False
         self.held = asyncio.Event()
         self.last_used, self.busy = time.time(), asyncio.Lock()
         self.model, self.silent, self.watch = None, set(), None
-        self.hello = self.no_tools = self.no_lock = False
+        self.hello = self.no_tools = self.no_lock = self.no_search = False
+        self.link, self.said, self.frame, self.spiced = None, "", None, None
         self.live = self.tapped = False
         self.live_task = self.task = None
         self.mic_free = asyncio.Event()     # clear while the wake listener holds the mic
@@ -285,16 +305,20 @@ class TV:
             return
         accent = self.cfg.get("accent", "none").strip().lower()
         lock = None if self.no_lock or not self.cfg.getboolean("accent_lock", True) else ACCENT_LANGUAGE.get(accent)
+        self.spiced = attitude(self.cfg)
+        search = self.cfg.getboolean("web_search", False) and not self.no_search
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=(PERSONALITY.format(name=self.cfg["name"]) + "\n\n"
                                 + ACCENTS.get(accent, "") + "\n\n"
-                                + ATTITUDES.get(self.cfg.get("attitude", "none").strip().lower(), "")).strip(),
-            tools=None if self.no_tools else tools(),
+                                + ATTITUDES.get(self.spiced, "") + "\n\n"
+                                + (self.link.notes() if self.link else "")).strip(),
+            tools=None if self.no_tools else tools(self.link.tools() if self.link else (), search),
             context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
             speech_config=types.SpeechConfig(language_code=lock, voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.cfg["voice"]))),
             output_audio_transcription=types.AudioTranscriptionConfig(),
+            input_audio_transcription=types.AudioTranscriptionConfig() if self.cfg.getboolean("history", False) else None,
             realtime_input_config=types.RealtimeInputConfig(
                 turn_coverage=types.TurnCoverage.TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO,
                 automatic_activity_detection=types.AutomaticActivityDetection(
@@ -325,6 +349,10 @@ class TV:
         if lock and re.search(r"1007|1008|INVALID|invalid", str(problem)) and "key" not in str(problem).lower():
             say_log("   Google didn't take the accent setting. Trying again without it.")
             self.no_lock = True
+            return await self.connect(live)
+        if search and re.search(r"1007|1008|INVALID|invalid", str(problem)) and "key" not in str(problem).lower():
+            say_log("   Google didn't take web search. Trying again without it.")
+            self.no_search = True
             return await self.connect(live)
         if not self.no_tools and re.search(r"1007|1008|INVALID|invalid", str(problem)) and "key" not in str(problem).lower():
             say_log("   Trying again without the voice commands.")
@@ -368,7 +396,10 @@ class TV:
                     for part in (c.model_turn.parts if c.model_turn and c.model_turn.parts else []):
                         if part.inline_data and part.inline_data.data:
                             await self.say(part.inline_data.data)
+                    if c.input_transcription and c.input_transcription.text:
+                        self.said += c.input_transcription.text
                     if c.turn_complete:
+                        self.remember()
                         await self.done_talking()
                 if not got:
                     raise ConnectionError("Gemini hung up.")
@@ -416,11 +447,24 @@ class TV:
             say_log("   The answer is coming in.")
         self.mood = "talk"
         pcm = self.tighten(pcm)
-        for i in range(0, len(pcm), 4800):
-            if not self.speaker or self.skip_old:
+        for i in range(0, len(pcm), 1920):      # 0.04 seconds, so his mouth can keep up with each syllable
+            s, bit = self.speaker, pcm[i:i + 1920]
+            if not s or self.skip_old:
                 return
-            self.level = loudness(pcm[i:i + 4800])
-            await self.speaker.play(pcm[i:i + 4800])
+            self.level = loudness(bit)
+            # sound goes out a little ahead of time, so his mouth waits for it
+            self.mouth.append((max(getattr(s, "ends", 0), time.monotonic()), self.level))
+            await s.play(bit)
+
+    def level_now(self):
+        if self.mood != "talk":
+            return self.level
+        now, level = time.monotonic(), 0.0
+        for at, x in list(self.mouth):
+            if at > now:
+                break
+            level = x if now - at < 0.15 else 0.0
+        return level
 
     async def done_talking(self):
         self.answering = False      # Gemini has finished, even if the speaker hasn't
@@ -447,6 +491,81 @@ class TV:
             if s:
                 await s.stop()
         self.speaker = None
+
+    def remember(self):
+        """Keeps a written record of the chat on this Pi, if you've turned that on."""
+        said, self.said = self.said.strip(), ""
+        if not self.text.strip() or not self.cfg.getboolean("history", False):
+            return
+        try:
+            old = HISTORY_FILE.read_text().splitlines()[-499:] if HISTORY_FILE.exists() else []
+            old.append(json.dumps({"at": int(time.time()), "you": said, "him": self.text.strip()}, ensure_ascii=False))
+            new = HISTORY_FILE.with_suffix(".new")
+            new.touch(0o600)
+            new.write_text("\n".join(old) + "\n")
+            new.replace(HISTORY_FILE)
+        except OSError as e:
+            say_log("   Couldn't save the chat:", repr(e)[:100])
+
+    # ---- for the web app
+    def is_busy(self):
+        return bool(self.live or self.busy.locked() or self.answering or self.speaker or getattr(self, "playing_out", None))
+
+    async def prompt(self, text, free=False, said=""):
+        """Gives him something in writing, and he answers out loud."""
+        if self.live and self.session:
+            self.last_used, self.said = time.time(), said or self.said
+            await self.session.send_realtime_input(text=text)
+            return
+        if self.is_busy():
+            raise RuntimeError("He's in the middle of something. Try again in a moment.")
+        async with self.busy:
+            if not free:
+                self.use_one()
+            try:
+                await self.connect()
+                self.text, self.answering, self.mood, self.last_used, self.said = "", True, "think", time.time(), said
+                self.watch = asyncio.create_task(self.wait_for_answer())
+                await self.session.send_realtime_input(text=text)
+            except Exception as e:
+                self.answering = False
+                if self.watch:
+                    self.watch.cancel()
+                    self.watch = None
+                await self.hang_up()
+                self.fail(e)
+                raise RuntimeError(self.text)
+
+    async def listen(self):
+        """The same as tapping his button."""
+        if self.live:
+            self.live = False
+            return
+        if self.is_busy():
+            raise RuntimeError("He's in the middle of something. Try again in a moment.")
+        self.want_mic = True
+        try:
+            await self.mic_free.wait()
+        finally:
+            self.want_mic = False
+        self.live_task = asyncio.create_task(self.stay_on())
+
+    async def refresh(self):
+        """Starts a new chat with Google, so what you changed takes effect."""
+        self.no_tools = self.no_lock = self.no_search = False
+        if self.live or not self.answering:
+            await self.hang_up()
+
+    async def apply(self, changes):
+        for k, v in changes.items():
+            self.save(k, v)
+        if "volume" in changes:
+            await asyncio.to_thread(set_volume, self.cfg.getint("volume"))
+        if "models" in changes:
+            self.model = None
+            self.silent.clear()
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "listen_seconds", "live_minutes", "daily_limit"}:
+            await self.refresh()
 
     # ---- things it can do to itself when you ask
     def save(self, name, value):
@@ -583,6 +702,8 @@ class TV:
                 return "Not turned off. Ask them: are you sure? Say they'd have to unplug you and plug you back in. Call this again only after they say yes."
             self.later(self.power_off)
             return "Turning off after this sentence. Say goodbye."
+        if self.link and name in self.link.names:
+            return await self.link.run(name, args)
         return "There's no tool by that name."
 
     async def root(self, *command):
@@ -917,17 +1038,29 @@ class TV:
         while True:
             await self.tell_news()
             await asyncio.sleep(5)
+            if self.session and not self.answering and self.spiced != attitude(self.cfg):
+                await self.hang_up()        # the no-swearing hours just started or ended
             if self.session and not self.live and not self.answering and not self.held.is_set() and time.time() - self.last_used > HANG_UP:
                 await self.hang_up()
 
 
 def paint(tv, panel, stop):
-    face = Face(tv.cfg.get("face", "tv"))
+    face, mood, moved = Face(tv.cfg.get("face", "tv")), None, 0.0
     while not stop.is_set():
         t = time.time()
+        if tv.mood != mood:
+            mood, moved = tv.mood, t
         face.wear(tv.cfg.get("face", "tv"), tv.cfg.get("hat", "none") == "ushanka")
-        panel.show(face.draw(tv.mood, tv.level, tv.text, live=tv.live))
-        time.sleep(max(0, 1 / 12 - (time.time() - t)))
+        face.nap, face.captions = tv.cfg.getfloat("nap_minutes", 2) * 60, tv.cfg.getboolean("captions", True)
+        shown = tv.link.card if tv.link else None
+        if shown and shown[2] > t:
+            tv.frame = card(*shown[:2])
+        else:
+            tv.frame = face.draw(tv.mood, tv.level_now(), tv.text, live=tv.live or bool(tv.link and tv.link.peek))
+        panel.show(tv.frame)
+        took = time.time() - t
+        # smooth while something is happening, and easy on the Pi the rest of the time
+        time.sleep(max(took * 0.6, 1 / (22 if tv.mood in ("talk", "listen", "live", "think") or time.time() - moved < 1 else 12) - took))
     panel.show(face.draw("off"))
 
 
@@ -962,6 +1095,12 @@ async def main():
     stop = threading.Event()
     painter = threading.Thread(target=paint, args=(tv, Panel(cfg.getboolean("flip_screen")), stop))
     painter.start()
+    tv.link = Link(tv)
+    alarms = asyncio.create_task(tv.link.watch_alarms())
+    try:
+        await tv.link.serve()               # so the web app can reach him
+    except OSError as e:
+        say_log("The web app can't reach him:", repr(e)[:120])
     button = Button(17, pull_up=True)
     poll = asyncio.create_task(watch_button(lambda: button.is_pressed, tv))
     waiting = None
@@ -979,6 +1118,7 @@ async def main():
         await tv.housekeeping()
     finally:
         poll.cancel()
+        alarms.cancel()
         if waiting:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)

@@ -6,7 +6,10 @@ set -euo pipefail
 CONF="$HOME/.config/pocket-tv"
 
 say() { echo "== $*"; }
-news() { if [ "$AUTO" = 1 ]; then printf '%s' "$1" > "$CONF/update-result"; fi; }
+news() {        # he says it out loud, and the web app shows it
+  printf '%s' "$1" > "$CONF/update-result-web"
+  if [ "$AUTO" = 1 ]; then printf '%s' "$1" > "$CONF/update-result"; fi
+}
 
 root_bits() {   # the few things that need your password, only when they've changed
   local ctl=/usr/bin/systemctl me; me="$(id -un)"
@@ -18,18 +21,34 @@ Type=oneshot
 User=$me
 ExecStart=/bin/bash $APP/update.sh --auto
 UNIT
+  cat > "$TMP/webunit" <<UNIT
+[Unit]
+Description=Pocket TV web app
+After=network.target
+[Service]
+User=$me
+WorkingDirectory=$APP
+ExecStart=/usr/bin/python3 -I $APP/web.py
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
   cat > "$TMP/rule" <<RULE
-$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl poweroff, $ctl start --no-block pocket-tv-update
+$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update
 RULE
-  local want; want="$(cat "$TMP/unit" "$TMP/rule" | sha256sum)"
+  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/rule" | sha256sum)"
   if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ]; then return; fi
   if [ "$AUTO" = 1 ]; then news "This update needs you to type tv-update on the Pi once."; say "Run tv-update by hand once."; exit 1; fi
-  say "Letting it update, restart, and turn off by voice. This may ask for your Pi password."
+  say "Letting it update, restart, and turn off by voice, and adding the web app. This may ask for your Pi password."
   sudo visudo -cqf "$TMP/rule"
   sudo install -m 440 -o root -g root "$TMP/rule" /etc/sudoers.d/pocket-tv
   sudo install -m 644 -o root -g root "$TMP/unit" /etc/systemd/system/pocket-tv-update.service
+  sudo install -m 644 -o root -g root "$TMP/webunit" /etc/systemd/system/pocket-tv-web.service
   sudo ln -sf "$APP/update.sh" /usr/local/bin/tv-update
   sudo systemctl daemon-reload
+  sudo systemctl enable -q pocket-tv-web
   printf '%s\n' "$want" > "$CONF/allowed"
 }
 
@@ -43,6 +62,10 @@ starts() {      # restarts it, and checks that it gets going and stays up
   return 1
 }
 
+web() {         # the web app starts over last, so it can show you how the update went
+  if sudo -n /usr/bin/systemctl restart pocket-tv-web; then say "The app is at http://$(hostname).local"; else say "The web app didn't start."; fi
+}
+
 main() {
   if [ "$(id -u)" = 0 ]; then echo "Run this without sudo."; exit 1; fi
   AUTO=0; [ "${1:-}" = --auto ] && AUTO=1
@@ -53,10 +76,12 @@ main() {
 
   say "Getting the newest version."
   mkdir "$TMP/new"
-  curl -fsSL --retry 3 --max-time 120 https://github.com/L8rMr/pocket-tv/archive/refs/heads/main.tar.gz | tar xz -C "$TMP/new" --strip-components=1
+  curl -fsSL --retry 3 --max-time 120 -o "$TMP/new.tar.gz" https://github.com/L8rMr/pocket-tv/archive/refs/heads/main.tar.gz
+  tar xzf "$TMP/new.tar.gz" -C "$TMP/new" --strip-components=1
+  local version; version="$("$APP/env/bin/python" -c "import sys, tarfile; print(tarfile.open(sys.argv[1]).pax_headers.get('comment', ''))" "$TMP/new.tar.gz")"
   "$APP/env/bin/python" -m py_compile "$TMP"/new/*.py
   rm -rf "$TMP/new/__pycache__"
-  local FILES; mapfile -t FILES < <(cd "$TMP/new" && ls -- *.py *.sh *.txt *.dts)
+  local FILES; mapfile -t FILES < <(cd "$TMP/new" && ls -- *.py *.sh *.txt *.dts web.html web.css web.js web-*.png web-*.woff2)
   [ -s "$TMP/new/tv.py" ]
   bash -n "$TMP/new/update.sh"
   root_bits
@@ -76,12 +101,19 @@ main() {
     rm -rf "$APP/wake-model"; mv "$APP/wake-model.new" "$APP/wake-model"
   fi
 
+  # The calendar reader is optional, so a problem here doesn't stop the update
+  if ! /usr/bin/python3 -I -c "import sys; sys.path.insert(0, '$APP/extras'); import recurring_ical_events" 2>/dev/null; then
+    say "Adding the calendar reader."
+    "$APP/env/bin/pip" install -q --target "$APP/extras" "recurring-ical-events>=3,<4" "icalendar>=6,<7" || say "That didn't work, so calendars are off for now."
+  fi
+
   local same=1 f
   for f in "${FILES[@]}"; do cmp -s "$TMP/new/$f" "$APP/$f" || same=0; done
   if [ "$same" = 1 ]; then
     say "You already have the newest version."
+    printf '%s' "$version" > "$CONF/version"
     news "You already have the newest version, so nothing changed."
-    if [ "$AUTO" = 0 ]; then sudo -n /usr/bin/systemctl restart pocket-tv || true; fi
+    if [ "$AUTO" = 0 ]; then sudo -n /usr/bin/systemctl restart pocket-tv || true; web; fi
     return
   fi
 
@@ -105,14 +137,17 @@ PY
 
   say "Restarting, and checking that it works. This takes about a minute."
   if starts; then
+    printf '%s' "$version" > "$CONF/version"
     news "The update worked, and you are running the newest version."
     say "Done. It's running. Next time, say \"Hey Poopsik, update yourself,\" or type:  tv-update"
+    web
   else
     say "The new version didn't start, so I'm putting the old one back."
     journalctl -u pocket-tv -n 15 --no-pager -o cat 2>/dev/null | grep -v INFO > "$CONF/last-problem.txt" || true
     cp -p "$APP/previous/"* "$APP/"
     news "The update had a problem, so you are back on the version that worked."
     sudo -n /usr/bin/systemctl restart pocket-tv || true
+    web
     cat "$CONF/last-problem.txt"; exit 1
   fi
 }

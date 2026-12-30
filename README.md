@@ -29,3 +29,14 @@ Your Google key is kept only on the Pi, in `~/.config/pocket-tv/key`. Settings a
 ## Thanks
 
 `respeaker-2mic-v2_0-overlay.dts` is from [Seeed Studio](https://github.com/Seeed-Studio/seeed-linux-dtoverlays) (MIT). The wake phrase uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0).
+
+## The app
+
+Open **http://pockettv.local** on any phone or computer on the same Wi-Fi. The first time, type the code from his screen. On an iPhone,
+tap Share, then Add to Home Screen.
+
+It shows his screen live, and has his character, settings, timers, connectors (weather, calendar, Home Assistant, and webhooks), updates, and tests.
+It runs on the Pi and nowhere else. Keys and tokens stay in `~/.config/pocket-tv`, and the app never shows them again. Don't open it to the internet:
+use Tailscale if you want it away from home.
+
+`web.py` is the app, `link.py` connects it to him, and `outside.py` is everything he reaches beyond the Pi.
