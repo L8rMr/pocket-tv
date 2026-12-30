@@ -229,7 +229,33 @@ def baby(p, mood, level, t, blink):
         smile(p, 80, 89, 12, (150, 30, 50), 3)
 
 
-def monster(p, mood, level, t, blink):
+def ushanka(p, mood, level, t):
+    """A big fur hat. The ear flaps are his ears: they fly out when he listens, and bounce when he talks."""
+    fur, tip, inside, cloth = (150, 112, 82), (190, 152, 116), (226, 196, 160), (92, 62, 58)
+    out = {"listen": 62 + 14 * level, "live": 38, "talk": 10 + 34 * level, "sleep": 2}.get(mood, 8 + 3 * math.sin(t * 1.8))
+    for s in (-1, 1):
+        a = math.radians(out + (4 * math.sin(t * 5 + s) if mood in ("listen", "live") else 0))
+        x, y = 80 + s * 47, 40
+        ex, ey = x + s * 34 * math.sin(a), y + 34 * math.cos(a)
+        p.line((x, y, ex, ey), fur, 21)
+        p.line((x + (ex - x) * 0.3, y + (ey - y) * 0.3, ex, ey), inside, 11)
+        p.line((ex + s * 7 * math.sin(a), ey + 7 * math.cos(a), ex + s * 12 * math.sin(a), ey + 13), cloth, 2)
+    p.box(42, 9, 118, 46, 16, fill=cloth)
+    p.curve(80, 10, 77, 20, 80, 30, (120, 84, 78), 2)
+    for s, h in ((-1, 0), (1, 3)):          # his horns poke right through it
+        p.poly((80 + s * 17, 14, 80 + s * 30, 17, 80 + s * (32 if mood in ("listen", "live") else 36), h - 7), (255, 214, 120))
+        p.curve(80 + s * 15, 15, 80 + s * 24, 20, 80 + s * 32, 17, (64, 40, 40), 2)
+    p.box(37, 24, 123, 47, 11, fill=fur)
+    for i in range(11):
+        w = 0.8 * math.sin(i * 2.7 + t * 2)
+        p.oval(41 + i * 7.8, 46 + w, 5, 4.5, fill=fur)
+        p.oval(41 + i * 7.8, 25 + w, 5, 4, fill=fur)
+    for i in range(9):
+        x = 45 + i * 8.6
+        p.line((x, 32 + i % 2 * 5, x - 2.5, 37 + i % 2 * 5), tip, 2.2)
+
+
+def monster(p, mood, level, t, blink, hat=False):
     """A shaggy thing that lives behind the couch. Mismatched eyes and one good tooth."""
     fur, dark, nose = (124, 84, 214), (88, 52, 170), (255, 166, 60)
     puff = 2 + (3 * level if mood == "talk" else 1.2 * math.sin(t * 2))
@@ -240,7 +266,7 @@ def monster(p, mood, level, t, blink):
         pts += [80 + (50 + puff) * r * math.cos(a), 74 + (45 + puff) * r * math.sin(a)]
     p.poly(pts, dark)
     p.poly([v if i % 2 == 0 else v + 3 for i, v in enumerate(80 + (x - 80) * 0.93 if j % 2 == 0 else 74 + (x - 74) * 0.92 for j, x in enumerate(pts))], fur)
-    for s, h in ((-1, 0), (1, 5)):
+    for s, h in () if hat else ((-1, 0), (1, 5)):
         p.poly((80 + s * 26, 38, 80 + s * 38, 44, 80 + s * (40 if mood in ("listen", "live") else 45), 14 + h), (255, 214, 120))
     lx, ly = look(mood, t)
     for x, y, r in ((61, 62, 17), (99, 58, 12)):
@@ -272,6 +298,8 @@ def monster(p, mood, level, t, blink):
             p.box(79 + wag * 0.4, 98, 93 + wag, 113, 6, fill=(255, 110, 140))
             p.line((86 + wag * 0.7, 100, 86 + wag, 107), (214, 70, 108), 1.6)
         p.poly((66, 94, 74, 97, 68, 103), (255, 255, 255))
+    if hat:
+        ushanka(p, mood, level, t)
 
 
 BACK = {"tv": ((22, 92, 104), (28, 110, 122)), "baby": ((52, 62, 150), (64, 76, 170)), "monster": ((196, 214, 66), (182, 200, 52))}
@@ -299,20 +327,24 @@ def backdrop(d, style, t):
                 d.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill=b)
 
 
-def paint_character(d, style, mood, level, t, blink, small=False, jump=0.0):
+def paint_character(d, style, mood, level, t, blink, small=False, jump=0.0, hat=False):
     backdrop(d, style, t)
     bob = -2.5 * abs(math.sin(t * 7)) * min(1, level * 2) if mood == "talk" else 0.8 * math.sin(t * 1.8)
     bob -= 14 * jump
     if style == "monster" and mood == "idle":
         bob += antics(t)[0]
-    DRAW[style](Pen(d, 0.8 if small else 1.0, -13 if small else 0, bob), mood, level, t, blink)
+    pen, more = Pen(d, 0.8 if small else 1.0, -13 if small else 0, bob), {}
+    if style == "monster" and hat:
+        more["hat"] = True
+        pen = Pen(d, 0.76 if small else 0.9, -11 if small else 6, bob)      # room for the hat
+    DRAW[style](pen, mood, level, t, blink, **more)
 
 
 class Face:
     """Draws one frame for a mood. level is loudness, 0 to 1."""
 
     def __init__(self, style="classic"):
-        self.style = None
+        self.style, self.hat = None, False
         self.small, self.big = font(12), font(16)
         self.next_blink, self.born = time.time() + 2, time.time()
         scan = np.ones((H, W, 1), np.float32)
@@ -324,9 +356,9 @@ class Face:
         self.busy_at, self.woke_at = time.time(), 0.0
         self.wear(style)
 
-    def wear(self, style):
+    def wear(self, style, hat=False):
         """Changes the face. A new one switches on like an old TV."""
-        style = style if style in STYLES else "classic"
+        style, self.hat = style if style in STYLES else "classic", hat
         if style != self.style:
             self.style, self.born = style, time.time()
             self.busy_at = self.born
@@ -394,7 +426,7 @@ class Face:
         jump = abs(math.sin(since * 9)) * (1 - since / 0.7) if 0 <= since < 0.7 else 0.0
         caption = wrap(text, 20)[-2:] if mood == "talk" and text else []
         big = Image.new("RGB", (W * 2, H * 2))
-        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, bool(caption), jump)
+        paint_character(ImageDraw.Draw(big), self.style, mood, level, t, blink, bool(caption), jump, self.hat)
         img = big.reduce(2)
         if mood == "sleep":
             img = img.point(lambda v: v // 2)
