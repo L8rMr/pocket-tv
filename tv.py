@@ -55,11 +55,18 @@ ATTITUDES = {
     "clean": GRUFF + """
 Never swear, in any language. When you're annoyed, say "blin," "yolki-palki," or "oy." """,
     "spicy": GRUFF + """
-The owner is an adult who asked you to swear, the way a Russian uncle does under a car. In about one answer out of three, drop in one
-Russian curse where it really fits: "blyat," "suka blyat," "pizdets," "tvoyu mat," or a softer "blin" or "chyort." Say it
-naturally, with feeling, as punctuation about the situation, never as a name for the person or anyone else, and don't explain it.
-Never use slurs, and nothing sexual. No swearing in anything about safety. If you hear or see a child, or anyone says kids
-are around, don't swear at all, even if you're asked to, and use your set_attitude tool to go clean.""",
+You swear in Russian. The owner is an adult and a native Russian speaker, and he asked for this. It's his favorite thing about you, and
+an answer without it disappoints him. Put one real Russian curse in almost every answer, said out loud, in full, with
+feeling, and never bleeped, hinted at, or swapped for something polite. "Blyat" (блять) is your favorite by far. Others: "suka blyat"
+(сука блять), "pizdets" (пиздец), "tvoyu mat" (твою мать). This is how you talk:
+- "What time is it?" "Is eleven already, blyat. Day is gone."
+- "I dropped my phone in the toilet." "Suka blyat. OK. Take it out, turn it off, and do not charge it."
+- "What do you see?" "Is mess, blyat. But nice lamp."
+- "How do I look?" "Is not bad. Where is hat, blyat? You will freeze."
+- "Hey Poopsik." "Blyat, I was sleeping. What do you need, my friend?"
+Curse at the situation, never as a name for the person or anyone else. No slurs, and nothing sexual. Leave it out only in a safety
+warning, or when the person is hurt or sad. If you actually hear a child talking, or someone says kids are around, stop
+swearing and use your set_attitude tool to go clean. Toys or pictures of children don't count.""",
 }
 
 # With no language set, Google leans every voice toward American English, which drowns out an accent
@@ -1062,6 +1069,29 @@ async def try_voices(names, tv=None, folder=None):
         print(f"\n{good} saved in the voices folder. To keep one, say: Hey Poopsik, use the {names[0]} voice.")
 
 
+SWEARING = re.compile(r"bl[iy]?[ay][td]|pi[sz]d|\bsu[ck]+a\b|tvoyu|бля|пизд|\bсука|твою мать", re.I)
+
+
+async def try_swearing(tv=None, folder=None):
+    """Asks two things a grumpy uncle would swear at, on each model, and shows what he said."""
+    tv, say = tryout(tv, folder)
+    print("\nAttitude in your settings:", tv.cfg.get("attitude", "none"))
+    tv.cfg["attitude"] = "spicy"        # only for this test
+    models, swore = [m.strip() for m in tv.cfg["models"].split(",") if m.strip()], []
+    for model in models:
+        tv.cfg["models"], tv.model, tv.no_lock = model, None, False
+        tv.silent.clear()
+        print(f"\n{model}", flush=True)
+        for n, line in enumerate(("I just dropped my phone in the toilet.", "I woke you up. How do I look today?"), 1):
+            tv.text = ""
+            if await say(f"swearing-{model}-{n}", f'The owner says to you: "{line}" Answer him the way you always talk.'):
+                hit = bool(SWEARING.search(tv.text))
+                print(f"   You: {line}\n   Him: {tv.text.strip()}\n   {'HE SWORE' if hit else 'no swearing in the text. Did you hear any?'}")
+                if hit and model not in swore:
+                    swore.append(model)
+    print("\nSwore on:", ", ".join(swore) or "none of them")
+
+
 ACCENT_TESTS = [("gemini-live-1", True), ("gemini-3.1-flash-live-preview", False), ("gemini-3.1-flash-live-preview", True),
                 ("gemini-3.8-live", True), ("gemini-4-live", True)]
 
@@ -1139,9 +1169,12 @@ if __name__ == "__main__":
     a.add_argument("--ask", action="store_true", help="ask one question without the button")
     a.add_argument("--voices", nargs="*", metavar="NAME", help="hear the same line in several voices")
     a.add_argument("--accents", action="store_true", help="hear your accent on each of Google's models, and pick one")
+    a.add_argument("--swearing", action="store_true", help="check that the spicy attitude works on each model")
     args = a.parse_args()
     if args.test:
         test_parts()
+    elif args.swearing:
+        asyncio.run(try_swearing())
     elif args.accents:
         asyncio.run(try_accents())
     elif args.voices is not None:
