@@ -6,6 +6,8 @@ A tiny 1980s-style TV that sees, hears, and talks back. It runs on a Raspberry P
 - **Hold the button**, ask, and let go.
 - **Tap the button** to stay on, and tap again to stop.
 
+**Hear its voices:** `python tv.py --voices` says one line in several voices.
+
 **Ask it to change itself:** "talk louder," "use the Fenrir voice," "talk with a Russian accent," "talk deeper," "put on your monster face," "go to sleep," "update yourself," and "turn yourself off." It asks "are you sure?" before the last two.
 
 While it's listening to you, it sends sound and about one picture a second to Google.

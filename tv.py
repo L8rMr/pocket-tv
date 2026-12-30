@@ -1,6 +1,6 @@
 """Pocket TV. Hold the button, ask, and let go. Or tap it once to stay on, and tap again to stop.
 Or say "Hey Poopsik" and just talk."""
-import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, subprocess, sys, threading, time
+import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, subprocess, sys, threading, time, wave
 from pathlib import Path
 from google import genai
 from google.genai import types
@@ -146,6 +146,10 @@ class Ears:
         self.task.cancel()
         await asyncio.gather(self.task, return_exceptions=True)
         await self.mic.close()
+
+
+def voice_rate(cfg):
+    return 240 * (100 - max(0, min(30, cfg.getint("depth", 0))))
 
 
 class Speaker:
@@ -348,7 +352,7 @@ class TV:
             return
         if not self.speaker:
             self.speaker = self.Speaker()
-            self.speaker.rate = 240 * (100 - max(0, min(30, self.cfg.getint("depth", 0))))
+            self.speaker.rate = voice_rate(self.cfg)
             await self.speaker.open()
         if self.watch:
             self.watch.cancel()
@@ -942,6 +946,59 @@ async def ask_once(tv=None, seconds=5):
     await tv.hang_up()
 
 
+TRY_VOICES = "Algenib Charon Orus Fenrir Rasalgethi".split()
+
+
+async def try_voices(names, tv=None, folder=None):
+    """Says the same line in several voices, with your accent and depth, and keeps each one as a sound file."""
+    if not tv:
+        if not KEY_FILE.exists():
+            sys.exit("No Google key yet. Run:  bash ~/pocket-tv/setup.sh")
+        tv = TV(load_settings(), KEY_FILE.read_text().strip(), None)
+    folder = folder or Path.home() / "voices"
+    folder.mkdir(exist_ok=True)
+    tv.no_tools, sound, done = True, bytearray(), asyncio.Event()
+
+    async def keep(pcm):
+        sound.extend(pcm)
+
+    async def finished():
+        done.set()
+    tv.say, tv.done_talking = keep, finished
+    good = 0
+    for name in names:
+        name = next((v for v in VOICES if v.lower() == name.lower()), None)
+        if not name:
+            print("There's no voice by that name. The choices are:", " ".join(VOICES))
+            continue
+        print(f"\n{name}", flush=True)
+        sound.clear()
+        done.clear()
+        tv.cfg["voice"] = name          # only for now. Your setting stays as it is
+        try:
+            tv.use_one()
+            await tv.connect(live=True)
+            await tv.session.send_realtime_input(text="(From your own software.) This is a voice test. Say exactly this, then stop: "
+                "Hello, my friend! I am Poopsik. I was sleeping very well, but for you, I wake up. What are we looking at today?")
+            await asyncio.wait_for(done.wait(), 30)
+            if not sound:
+                raise RuntimeError("no sound came back")
+            path = folder / f"{name}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(voice_rate(tv.cfg))
+                w.writeframes(bytes(sound))
+            good += 1
+            if subprocess.run(["aplay", "-q", "-D", CARD, str(path)], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                print("   Saved, but the speaker is busy, so I couldn't play it.")
+        except Exception as e:
+            print("   PROBLEM:", str(e) or "Google took too long.")
+        await tv.hang_up()
+    if good:
+        print(f"\n{good} saved in the voices folder. To keep one, say: Hey Poopsik, use the {names[0]} voice.")
+
+
 def test_parts():
     """Checks each part by itself, with no internet and no cost."""
     cfg = load_settings()
@@ -981,9 +1038,12 @@ if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("--test", action="store_true", help="check each part, with no internet and no cost")
     a.add_argument("--ask", action="store_true", help="ask one question without the button")
+    a.add_argument("--voices", nargs="*", metavar="NAME", help="hear the same line in several voices")
     args = a.parse_args()
     if args.test:
         test_parts()
+    elif args.voices is not None:
+        asyncio.run(try_voices(args.voices or TRY_VOICES))
     elif args.ask:
         asyncio.run(ask_once())
     else:
