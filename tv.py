@@ -38,11 +38,15 @@ ACCENTS = {
     "russian": """You speak English like a big, warm-hearted Russian man: a deep, low, gravelly chest voice, and a strong Russian accent.
 Never go high or squeaky, even when you're excited. Keep the voice and the accent in every sentence, from the first word to the last: rolled r's, "v" for "w", "z" or "d" for "th", "ee" for a short "i", hard "h", and Russian
 rhythm and melody. Now and then, not every time, start with "nu" or "oy", or end with "da?". Stay easy to understand, and say
-anything about safety extra clearly. It's how you talk, not a joke about anyone. If they speak Russian to you, answer in Russian.""",
+anything about safety extra clearly. It's how you talk, not a joke about anyone. Always speak in English, however
+Russian you sound. Only if they speak Russian to you, answer in Russian.""",
     "british": "You speak English with a clear, natural British accent, in every sentence.",
     "french": "You speak English with a strong, natural French accent, in every sentence.",
     "italian": "You speak English with a strong, natural Italian accent, in every sentence.",
 }
+
+# With no language set, Google leans every voice toward American English, which drowns out an accent
+ACCENT_LANGUAGE = {"russian": "ru-RU", "british": "en-GB", "french": "fr-FR", "italian": "it-IT"}
 
 VOICES = """Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina
 Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix
@@ -224,7 +228,7 @@ class TV:
         self.held = asyncio.Event()
         self.last_used, self.busy = time.time(), asyncio.Lock()
         self.model, self.silent, self.watch = None, set(), None
-        self.hello = self.no_tools = False
+        self.hello = self.no_tools = self.no_lock = False
         self.live = self.tapped = False
         self.live_task = self.task = None
         self.mic_free = asyncio.Event()     # clear while the wake listener holds the mic
@@ -250,13 +254,15 @@ class TV:
     async def connect(self, live=False):
         if self.session:
             return
+        accent = self.cfg.get("accent", "none").strip().lower()
+        lock = None if self.no_lock or not self.cfg.getboolean("accent_lock", True) else ACCENT_LANGUAGE.get(accent)
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=(PERSONALITY.format(name=self.cfg["name"]) + "\n\n"
-                                + ACCENTS.get(self.cfg.get("accent", "none").strip().lower(), "")).strip(),
+                                + ACCENTS.get(accent, "")).strip(),
             tools=None if self.no_tools else tools(),
             context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
-            speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
+            speech_config=types.SpeechConfig(language_code=lock, voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.cfg["voice"]))),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             realtime_input_config=types.RealtimeInputConfig(
@@ -285,6 +291,10 @@ class TV:
             say_log("   That voice didn't work, so I'm going back to", self.old_voice)
             self.save("voice", self.old_voice)
             self.old_voice = None
+            return await self.connect(live)
+        if lock and re.search(r"1007|1008|INVALID|invalid", str(problem)) and "key" not in str(problem).lower():
+            say_log("   Google didn't take the accent setting. Trying again without it.")
+            self.no_lock = True
             return await self.connect(live)
         if not self.no_tools and re.search(r"1007|1008|INVALID|invalid", str(problem)) and "key" not in str(problem).lower():
             say_log("   Trying again without the voice commands.")
@@ -949,12 +959,13 @@ async def ask_once(tv=None, seconds=5):
 TRY_VOICES = "Algenib Charon Orus Fenrir Rasalgethi".split()
 
 
-async def try_voices(names, tv=None, folder=None):
-    """Says the same line in several voices, with your accent and depth, and keeps each one as a sound file."""
+def tryout(tv, folder):
+    """Gets the TV ready to record itself. Gives back a function that says one line, plays it, and saves it."""
     if not tv:
         if not KEY_FILE.exists():
             sys.exit("No Google key yet. Run:  bash ~/pocket-tv/setup.sh")
         tv = TV(load_settings(), KEY_FILE.read_text().strip(), None)
+        tv.settings_file = HERE / "settings.ini"
     folder = folder or Path.home() / "voices"
     folder.mkdir(exist_ok=True)
     tv.no_tools, sound, done = True, bytearray(), asyncio.Event()
@@ -965,21 +976,14 @@ async def try_voices(names, tv=None, folder=None):
     async def finished():
         done.set()
     tv.say, tv.done_talking = keep, finished
-    good = 0
-    for name in names:
-        name = next((v for v in VOICES if v.lower() == name.lower()), None)
-        if not name:
-            print("There's no voice by that name. The choices are:", " ".join(VOICES))
-            continue
-        print(f"\n{name}", flush=True)
+
+    async def say(name, line):
         sound.clear()
         done.clear()
-        tv.cfg["voice"] = name          # only for now. Your setting stays as it is
         try:
             tv.use_one()
             await tv.connect(live=True)
-            await tv.session.send_realtime_input(text="(From your own software.) This is a voice test. Say exactly this, then stop: "
-                "Hello, my friend! I am Poopsik. I was sleeping very well, but for you, I wake up. What are we looking at today?")
+            await tv.session.send_realtime_input(text="(From your own software.) This is a voice test. " + line)
             await asyncio.wait_for(done.wait(), 30)
             if not sound:
                 raise RuntimeError("no sound came back")
@@ -989,14 +993,68 @@ async def try_voices(names, tv=None, folder=None):
                 w.setsampwidth(2)
                 w.setframerate(voice_rate(tv.cfg))
                 w.writeframes(bytes(sound))
-            good += 1
             if subprocess.run(["aplay", "-q", "-D", CARD, str(path)], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
                 print("   Saved, but the speaker is busy, so I couldn't play it.")
+            return True
         except Exception as e:
-            print("   PROBLEM:", str(e) or "Google took too long.")
-        await tv.hang_up()
+            print("   PROBLEM:", (str(e) or "Google took too long.")[:200], flush=True)
+            return False
+        finally:
+            await tv.hang_up()
+    return tv, say
+
+
+async def try_voices(names, tv=None, folder=None):
+    """Says the same line in several voices, with your accent and depth, and keeps each one as a sound file."""
+    tv, say = tryout(tv, folder)
+    good = 0
+    for name in names:
+        name = next((v for v in VOICES if v.lower() == name.lower()), None)
+        if not name:
+            print("There's no voice by that name. The choices are:", " ".join(VOICES))
+            continue
+        print(f"\n{name}", flush=True)
+        tv.cfg["voice"] = name          # only for now. Your setting stays as it is
+        good += await say(name, "Say exactly this, then stop: Hello, my friend! I am Poopsik. I was sleeping very well, "
+                                "but for you, I wake up. What are we looking at today?")
     if good:
         print(f"\n{good} saved in the voices folder. To keep one, say: Hey Poopsik, use the {names[0]} voice.")
+
+
+ACCENT_TESTS = [("gemini-live-1", True), ("gemini-3.1-flash-live-preview", False), ("gemini-3.1-flash-live-preview", True),
+                ("gemini-3.8-live", True), ("gemini-4-live", True)]
+
+
+async def try_accents(tv=None, folder=None, ask=input):
+    """Tries your accent on each of Google's models, then keeps the one you pick."""
+    tv, say = tryout(tv, folder)
+    usual = [m.strip() for m in tv.cfg["models"].split(",") if m.strip()]
+    if not ACCENTS.get(tv.cfg.get("accent", "none").strip().lower()):
+        tv.cfg["accent"] = "russian"
+    print("\nListen for two things: the accent, and whether he sticks to English.")
+    good = {}
+    for n, (model, lock) in enumerate(ACCENT_TESTS, 1):
+        print(f"\nNumber {n}", flush=True)
+        tv.cfg["models"], tv.cfg["accent_lock"] = model, "yes" if lock else "no"
+        tv.model, tv.no_lock = None, False
+        tv.silent.clear()
+        if await say(f"accent-{n}", "Answer in English, in your usual voice and accent. First say: Hello, my friend, I was sleeping "
+                                    "very well, but for you, I wake up. Then tell me in one sentence what you want for breakfast."):
+            if lock and tv.no_lock:
+                print("   (Google refused the accent setting on this one.)")
+            good[str(n)] = (model, lock and not tv.no_lock)
+    if not good:
+        print("\nNone of them worked, so nothing changed.")
+        return
+    pick = (await asyncio.to_thread(ask, f"\nWhich number was best ({', '.join(good)})? Or press Return to change nothing: ")).strip()
+    if pick not in good:
+        print("OK, nothing changed.")
+        return
+    model, lock = good[pick]
+    tv.save("models", ", ".join([model] + [m for m in usual if m != model]))
+    tv.save("accent_lock", "yes" if lock else "no")
+    tv.save("accent", tv.cfg["accent"])
+    print(f"Saved. He'll use number {pick} from now on.")
 
 
 def test_parts():
@@ -1039,9 +1097,12 @@ if __name__ == "__main__":
     a.add_argument("--test", action="store_true", help="check each part, with no internet and no cost")
     a.add_argument("--ask", action="store_true", help="ask one question without the button")
     a.add_argument("--voices", nargs="*", metavar="NAME", help="hear the same line in several voices")
+    a.add_argument("--accents", action="store_true", help="hear your accent on each of Google's models, and pick one")
     args = a.parse_args()
     if args.test:
         test_parts()
+    elif args.accents:
+        asyncio.run(try_accents())
     elif args.voices is not None:
         asyncio.run(try_voices(args.voices or TRY_VOICES))
     elif args.ask:
