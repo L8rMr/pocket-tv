@@ -198,7 +198,7 @@ const PAGES = {
     const notes = h("textarea", { id: "notes", maxLength: 2000, value: M.notes, placeholder: "Our cat is called Pickles.\nKeep it short at dinner time." });
     const hours = k => h("input", { type: "time", value: s[k] || "", "aria-label": k === "clean_from" ? "From" : "Until", onchange: e => save({ [k]: e.target.value }) });
     return [
-      panel("His face", faces),
+      panel("His face", faces, toggle("smoking", "The Carpet smokes", "Off gives him a lollipop. So do the no-swearing hours.")),
       panel("His voice", h(".item", {}, h("label.name", { htmlFor: "voice" }, "Voice"), h(".row", {}, h("select", { id: "voice", style: "flex:1 1 150px", onchange: e => save({ voice: e.target.value }) },
         M.voices.map(v => h("option", { value: v, selected: v === s.voice }, v + ({ Algenib: ", gravelly man", Charon: ", calm", Orus: ", firm", Fenrir: ", excitable", Puck: ", upbeat", Kore: ", firm", Aoede: ", breezy", Leda: ", youthful", Sulafat: ", warm", Gacrux: ", mature" }[v] || "")))),
         btn("Hear him", press(() => tell("say", { text: "Say hello and tell me, in one sentence, how you slept." })), ".quiet")), h("p.soft", {}, "Hearing him counts as one question.")),

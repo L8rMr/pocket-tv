@@ -332,27 +332,39 @@ def monster(p, mood, level, t, blink, hat=False):
         ushanka(p, mood, level, t)
 
 
-def rug():
-    """A red wall carpet, the kind that hung over every sofa in the USSR. Drawn once, then reused."""
-    img = Image.new("RGB", (W * 2, H * 2), (188, 52, 54))
+def emblem(size, color):
+    """A hammer and sickle, drawn big and shrunk so the edges come out smooth."""
+    k = 8
+    img = Image.new("L", (100 * k, 100 * k), 0)
     d = ImageDraw.Draw(img)
-    dark, gold, navy, cream = (164, 38, 46), (222, 160, 74), (40, 44, 92), (240, 218, 176)
 
-    def gem(x, y, r, fill):
-        d.polygon((x - r, y, x, y - r, x + r, y, x, y + r), fill=fill)
-    for y in range(0, 257, 32):
-        for x in range(0, 321, 40):
-            gem(x + (20 if y // 32 % 2 else 0), y, 13, dark)
-            gem(x + (20 if y // 32 % 2 else 0), y, 5, (188, 52, 54))
-    d.rectangle((0, 0, 319, 255), outline=navy, width=20)
-    d.rectangle((20, 20, 299, 235), outline=gold, width=3)
-    d.rectangle((25, 25, 294, 230), outline=dark, width=3)
-    for i in range(16):
-        for x, y in ((10 + i * 20, 10), (10 + i * 20, 245)):
-            gem(x, y, 7, gold if i % 2 else cream)
-    for i in range(1, 12):
-        for x in (10, 309):
-            gem(x, 10 + i * 21.4, 7, gold if i % 2 else cream)
+    def oval(x, y, r, fill):
+        d.ellipse(((x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k), fill=fill)
+
+    def bar(x0, y0, x1, y1, w):
+        dx, dy = x1 - x0, y1 - y0
+        n = math.hypot(dx, dy)
+        px, py = -dy / n * w / 2, dx / n * w / 2
+        d.polygon([v * k for v in (x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py)], fill=255)
+    oval(50, 44, 40, 255)                       # the sickle's blade: a circle with a circle bitten out of it
+    oval(41, 37, 36, 0)
+    d.polygon([v * k for v in (0, 0, 46, 0, 41, 40, 14, 62, 0, 78)], fill=0)
+    bar(24, 73, 9, 91, 11)                      # and its handle
+    bar(31, 31, 86, 90, 10)                     # the hammer's handle, then its head
+    bar(17, 43, 44, 16, 18)
+    mask = img.resize((size, size), Image.Resampling.LANCZOS)
+    return Image.new("RGB", (size, size), color), mask
+
+
+def rug():
+    """Red cloth covered in gold hammers and sickles. Drawn once, then reused."""
+    img = Image.new("RGB", (W * 2, H * 2), (190, 24, 32))
+    gold, mask = emblem(50, (232, 176, 54))
+    for row in range(-1, 5):
+        for col in range(-1, 6):
+            x, y = col * 72 + (36 if row % 2 else 0) - 7, row * 60 - 1
+            if not (40 < x < 250 and 125 < y < 215):        # room for his mouth and his cigarette
+                img.paste(gold, (x, y), mask)
     return img
 
 
@@ -369,11 +381,11 @@ def bits(t):
 
 
 def carpet(p, mood, level, t, blink, tame=False):
-    """The carpet himself: a tired uncle who takes up the whole wall, in a market-stall tracksuit with one stripe too many."""
+    """A tired uncle who takes up the whole Soviet wall, in a market-stall tracksuit with one stripe too many."""
     m, white, brow, brown = p.m, (255, 250, 232), (44, 28, 34), (112, 66, 40)
     act, since, left = bits(m.idle) if mood == "idle" else ("", 0, 0)
     talk = mood == "talk"
-    puffing = act == "smoke" or (mood in ("talk", "live") and int(t / 45) % 2 == 0)
+    puffing = act != "tea" and mood != "sleep"          # it hardly ever leaves his mouth
     cig = m.to("cig", 1.0 if puffing else 0.0, 0.16)
     tea = m.to("tea", 1.0 if act == "tea" else 0.0, 0.2)
     cap = m.to("cap", 1.0 if act == "cap" or mood in ("listen", "live", "talk") else 0.0, 0.16)
@@ -457,21 +469,25 @@ def carpet(p, mood, level, t, blink, tame=False):
 
     if cig > 0.03:                                   # a cigarette, or a lollipop when he has to behave
         jaw = 5 * open_up + (1.5 * math.sin(t * 7) if talk else 0)
-        x, y = 96 + 30 * (1 - cig) * 2, 93 + jaw
+        x, y = lip(0.84)
+        x, y = x + 60 * (1 - cig), y + jaw * 0.6
         ex, ey = x + 25, y + 6 - 5 * drag
         if tame:
             p.line((x, y, ex, ey), white, 2.6)
             p.oval(ex + 5, ey + 1, 8.5, 8.5, fill=(236, 72, 128))
             p.curve(ex, ey + 1, ex + 5, ey - 7, ex + 10, ey + 1, (255, 190, 214), 2)
         else:
-            p.line((x, y, ex, ey), white, 5)
-            p.line((x, y, x + 8, y + 2), (228, 158, 84), 5)
-            p.oval(ex + 1, ey, 3.2, 3.2, fill=(255, 120 + int(90 * drag), 50))
-            for i in range(5):                       # smoke that curls up the wall
-                k = (t * 0.34 + i / 5) % 1
-                r = 2 + 6 * k
-                c = tuple(int(a + (b - a) * k) for a, b in zip((236, 230, 226), (196, 74, 74)))
-                p.oval(ex + 3 + 6 * math.sin(k * 7 + i), ey - 6 - 62 * k, r, r * 0.8, fill=c)
+            ex, ey = x + 33, y + 7 - 6 * drag
+            mx, my = x + (ex - x) * 0.34, y + (ey - y) * 0.34
+            p.line((x, y, ex, ey), INK, 10)
+            p.line((mx, my, ex, ey), white, 7)
+            p.line((x, y, mx, my), (232, 150, 62), 7)
+            p.oval(ex + 1, ey, 4.6, 4.6, fill=(120, 116, 118))
+            p.oval(ex + 1.5, ey, 3.4 + drag, 3.4 + drag, fill=(255, 120 + int(100 * drag), 40))
+            for i in range(6):                       # smoke that curls up the wall
+                k = (t * 0.3 + i / 6) % 1
+                size = (3 + 7 * k) * (1 if k < 0.75 else (1 - k) * 4)
+                p.oval(ex + 5 + 9 * k + 6 * math.sin(k * 7 + t * 0.8), ey - 9 - 84 * k, size, size * 0.85, fill=tuple(int(v - 50 * k) for v in (236, 232, 230)))
             if act == "smoke" and since % 4 > 1.5:   # and one good smoke ring
                 k = min(1, (since % 4 - 1.5) / 2.2)
                 r = 4 + 15 * k

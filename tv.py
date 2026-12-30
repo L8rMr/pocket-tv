@@ -114,8 +114,8 @@ def tools(more=(), search=False):
           "Never pick spicy for a child.",
           parameters=S(type=T.OBJECT, required=["attitude"], properties={"attitude": S(type=T.STRING, enum=list(ATTITUDES))})),
         F(name="set_face", description="Change the face on your screen. tv is a small orange television with antenna ears, "
-          "baby is a doll with one curl, monster is purple and furry, carpet is a tired uncle with a mustache who takes up a whole Russian wall carpet, "
-          "in a tracksuit, with a cigarette, and classic is two green eyes. "
+          "baby is a doll with one curl, monster is purple and furry, carpet is a tired uncle with a mustache who fills the whole screen, "
+          "on red Soviet cloth, in a tracksuit, with a cigarette, and classic is two green eyes. "
           "If they just say 'change your face', pick a different one from the one you have.",
           parameters=S(type=T.OBJECT, required=["face"], properties={"face": S(type=T.STRING, enum=list(STYLES))})),
         F(name="set_hat", description="Put your big Russian fur hat, an ushanka, on or take it off. Only your monster face can wear it.",
@@ -698,7 +698,7 @@ class TV:
         if "models" in changes:
             self.model = None
             self.silent.clear()
-        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "listen_seconds", "live_minutes", "daily_limit"}:
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "listen_seconds", "live_minutes", "daily_limit"}:
             await self.refresh()
 
     # ---- things it can do to itself when you ask
@@ -1220,7 +1220,7 @@ def paint(tv, panel, stop):
         if tv.mood != mood:
             mood, moved = tv.mood, t
         face.wear(tv.cfg.get("face", "tv"), tv.cfg.get("hat", "none") == "ushanka")
-        face.tame = attitude(tv.cfg) != "spicy"
+        face.tame = not tv.cfg.getboolean("smoking", True) or clean_now(tv.cfg)
         face.nap, face.captions = tv.cfg.getfloat("nap_minutes", 2) * 60, tv.cfg.getboolean("captions", True)
         shown = tv.link.card if tv.link else None
         if shown and shown[2] > t:
