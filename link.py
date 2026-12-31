@@ -3,6 +3,8 @@ Home Assistant, and webhooks. Everything private sits in ~/.config/pocket-tv, re
 import asyncio, base64, datetime, io, json, os, time, urllib.parse
 from pathlib import Path
 from google.genai import types
+import tricks
+from routines import say_days, which_days
 from outside import SAFE_KINDS, events, fetch, home_call, weather
 
 HOME = Path.home() / ".config/pocket-tv"
@@ -77,6 +79,25 @@ class Link:
                          " ".join(f"{h['name']}: {h.get('about') or 'no description'}." for h in c["hooks"]),
                          parameters=S(type=T.OBJECT, required=["name"], properties={"name": S(type=T.STRING, enum=[h["name"] for h in c["hooks"]]),
                                       "message": S(type=T.STRING, description="Anything they want sent along with it.")})))
+        out += [
+            F(name="set_routine", description="Do something by yourself at a certain time, again and again, like 'every weekday at 8, tell me the Knicks score'. For a one-time thing, use set_reminder. For the morning briefing, use briefing.",
+              parameters=S(type=T.OBJECT, required=["what", "time"], properties={"what": S(type=T.STRING, description="What to do, as a full instruction to yourself."), "time": S(type=T.STRING, description="24-hour time, like 08:00"),
+                           "days": S(type=T.STRING, description="'every day', 'weekdays', 'weekends', or day names. Every day if they didn't say.")})),
+            F(name="list_routines", description="See your routines, the briefing, and what you're watching for them."),
+            F(name="cancel_routine", description="Remove a routine.", parameters=S(type=T.OBJECT, required=["what"], properties={"what": S(type=T.STRING, description="A word or two from it, or 'all'.")})),
+            F(name="briefing", description="The morning briefing: weather, calendar, reminders, and what they asked you to watch. Give it now, turn it on or off, or change when it happens.",
+              parameters=S(type=T.OBJECT, required=["action"], properties={"action": S(type=T.STRING, enum=["now", "on", "off"]), "time": S(type=T.STRING, description="24-hour time, like 07:30"),
+                           "days": S(type=T.STRING, description="'every day', 'weekdays', 'weekends', or day names.")})),
+            F(name="watch_topic", description="Keep an eye on something for the briefing, like a team, a price, or a news story, or stop watching it.",
+              parameters=S(type=T.OBJECT, required=["topic"], properties={"topic": S(type=T.STRING), "on": S(type=T.BOOLEAN)})),
+        ]
+        known = tricks.everything()
+        for t in known:
+            kinds = {"number": T.NUMBER, "boolean": T.BOOLEAN}
+            props = {k: S(type=kinds.get(v["type"], T.STRING), description=v["description"]) for k, v in t["inputs"].items()}
+            out.append(F(name="trick_" + t["name"], description="One of your tricks. " + t["description"], parameters=S(type=T.OBJECT, properties=props) if props else None))
+        if known:
+            out.append(F(name="forget_trick", description="Forget one of your tricks for good. Only when they ask.", parameters=S(type=T.OBJECT, required=["name"], properties={"name": S(type=T.STRING, enum=[t["name"] for t in known])})))
         self.names = {f.name for f in out}
         return out
 
@@ -110,6 +131,32 @@ class Link:
             self.alarms = keep
             self.keep()
             return f"Canceled {gone}." if gone else "Nothing by that name is set."
+        r = self.tv.routines
+        if name == "set_routine":
+            x = r.add(args.get("what"), str(args.get("time")), which_days(args.get("days")))
+            return f"Saved. It happens at {x['at']}, {say_days(x['days'])}."
+        if name == "list_routines":
+            b = r.briefing
+            return (f"Briefing: {'at ' + b['at'] + ', ' + say_days(b['days']) if b['on'] else 'off'}. Watching: {', '.join(r.watching) or 'nothing'}. Routines: " +
+                    ("; ".join(f"{x['what']}, at {x['at']}, {say_days(x['days'])}" for x in r.list) or "none") + ".")
+        if name == "cancel_routine":
+            n = r.remove(words=args.get("what") or "?")
+            return f"Removed {n}." if n else "There's no routine like that."
+        if name == "watch_topic":
+            on = args.get("on") is not False
+            n = r.watch_for(args.get("topic"), on)
+            return ("Watching it. It comes up in the briefing" + (", but the briefing is off, so offer to turn it on." if not r.briefing["on"] else ".")) if on else "You've stopped watching it." if n else "You weren't watching that."
+        if name == "briefing":
+            if args.get("action") == "now":
+                self.job = asyncio.create_task(r.brief())
+                return "It's coming in a moment. Say so in a few words. Don't make it up."
+            r.set_briefing(args.get("action") == "on", args.get("time"), which_days(args["days"]) if args.get("days") else None)
+            return f"The briefing is on, at {r.briefing['at']}, {say_days(r.briefing['days'])}." if r.briefing["on"] else "The briefing is off."
+        if name == "forget_trick":
+            tricks.forget(str(args.get("name")))
+            return "Forgotten."
+        if name.startswith("trick_"):
+            return await self.trick(name[6:], args)
         if name == "get_weather" and c.get("weather"):
             return await asyncio.to_thread(weather, c["weather"], c["weather"].get("units", "f"))
         if name == "get_calendar" and c.get("calendars"):
@@ -127,6 +174,19 @@ class Link:
             await asyncio.to_thread(fetch, h["url"], body, {"Content-Type": "application/json"})
             return "Sent."
         return "That isn't connected."
+
+    async def trick(self, name, args):
+        t = tricks.one(name)
+        if not t:
+            return "You don't know that trick anymore."
+        try:
+            got = await tricks.run(self.tv.helper.root, t, {k: v for k, v in args.items() if k in t["inputs"]})
+        except Exception as e:
+            print("   Trick:", str(e)[:400], flush=True)
+            return "The trick didn't work this time. " + str(e)[:200] + " Say so in one sentence, and offer to have Claude fix it."
+        if got["show"]:
+            self.card = ("text", got["show"], time.time() + 7)
+        return got["say"] or "Done. It's on your screen."
 
     def home(self, home, args):
         d = next((d for d in home.get("devices", []) if d["name"] == args.get("device")), None)
@@ -225,7 +285,7 @@ class Link:
             img, out = getattr(tv, "frame", None), io.BytesIO()
             if img is None:
                 raise RuntimeError("His screen isn't on yet.")
-            img.save(out, "PNG", compress_level=1)
+            await asyncio.to_thread(img.save, out, "PNG", compress_level=1)
             return {"png": base64.b64encode(out.getvalue()).decode()}
         if do == "set":
             await tv.apply(q["changes"])
@@ -273,7 +333,8 @@ class Link:
         if do == "helper":
             what = q.get("what")
             if what == "ask":
-                await tv.helper.begin(q["task"], aloud=False)
+                kind = q.get("kind") if q.get("kind") in ("ask", "learn") else "pi"
+                await tv.helper.begin(("Teach him this: " if kind == "learn" else "") + q["task"], aloud=False, kind=kind, look=bool(q.get("look")) and kind == "ask", research=bool(q.get("research")) and kind == "ask")
             elif what == "undo":
                 await tv.helper.undo(str(q["id"]))
             elif what == "stop":
@@ -281,6 +342,26 @@ class Link:
             elif what == "hardware":
                 return await tv.helper.root(do="hardware", timeout=200)
             return {"jobs": tv.helper.jobs[::-1][:25], **tv.helper.state()}
+        if do == "tricks":
+            if q.get("what") == "forget":
+                tricks.forget(str(q["name"]))
+                await tv.new_tricks()
+            elif q.get("what") == "try":
+                return {"said": await self.trick(str(q["name"]), q.get("args") or {})}
+            return {"tricks": [{k: v for k, v in t.items() if k != "memory"} for t in tricks.everything()]}
+        if do == "routines":
+            r, what = tv.routines, q.get("what")
+            if what == "briefing":
+                r.set_briefing(q.get("on"), q.get("at"), q.get("days"))
+            elif what == "now":
+                self.job = asyncio.create_task(r.brief())
+            elif what == "add":
+                r.add(q["text"], q["at"], q.get("days") or range(7))
+            elif what == "remove":
+                r.remove(id_=str(q["id"]))
+            elif what == "watch":
+                r.watch_for(q["text"], bool(q.get("on", True)))
+            return r.state()
         if do == "record":
             if q.get("on"):
                 await tv.tape.start("sound" if q.get("kind") == "sound" else "video", q.get("minutes"))

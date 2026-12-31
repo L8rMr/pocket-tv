@@ -1,3 +1,11 @@
+1.21 | 2026-12-31 | Keeps up with you, and learns new things
+- He no longer falls behind and answers old questions when the Pi is busy
+- Pictures sent while you talk are much smaller, and his mic restarts itself if it locks up
+- A loading screen shows how far along he is, and his face appears once he can talk
+- Say "ask Claude" for hard questions, "have Claude check this" for a close look, or "research" for the web
+- Teach him tricks, like "learn to flip a coin"
+- A morning briefing, things to watch, and routines like "every weekday at 8, tell me the Knicks score"
+
 1.20 | 2026-12-31 | An assistant that looks after the Pi
 - Ask him to check, fix, clean up, install, or set up anything on the Pi, like "how hot are you running?" or "free up some space"
 - Looking never needs your OK, but every change shows on his screen and waits for you to hold his button

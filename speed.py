@@ -61,7 +61,7 @@ def shown():
         out["start"] = data["starts"][-1]
     if data.get("before"):
         out["before"] = data["before"]
-    for kind in ("answers", "lines"):
+    for kind in ("answers", "lines", "behind"):
         if data.get(kind):
             out[kind] = round(statistics.median(data[kind]), 1)
     return out

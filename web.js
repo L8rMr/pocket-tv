@@ -17,6 +17,7 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 const PATHS = {
+  star: "m12 4 2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.8-5 2.8 1.1-5.5L4 9.7 9.6 9z", clock: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4.5l3 1.8",
   wand: "M5 19 15.5 8.5M13.5 6.5l4 4M18 3v3M16.5 4.5h3M20 12v2M19 13h2M9 4v2M8 5h2",
   home: "M4 11 12 4l8 7M6 9.5V20h12V9.5M10 20v-5h4v5", film: "M4 6h11v12H4zM15 10.5 20 7.5v9l-5-3", settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4M8 14.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4",
   mic: "M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3", stop: "M7 7h10v10H7z", camera: "M3.5 8h4l1.5-2.5h6L16.5 8h4v11h-17zM12 10a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6", eye: "M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12M12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6",
@@ -207,7 +208,7 @@ async function mirror() {
       if (r.ok) { const u = URL.createObjectURL(await r.blob()); await new Promise(ok => { shot.onload = shot.onerror = ok; shot.src = u; }); if (url) URL.revokeObjectURL(url); url = u; shot.hidden = false; dark.hidden = true; }
     } catch { }
   }
-  setTimeout(mirror, document.hidden || route !== "home" ? 1200 : 280);
+  setTimeout(mirror, document.hidden || route !== "home" ? 1200 : S?.him.live || S?.him.mood === "talk" ? 900 : 400);       // slower while he talks, so it doesn't slow him down
 }
 function drawAlarms(el, was) {
   const list = JSON.parse(was); el.dataset.was = was;
@@ -316,6 +317,8 @@ const PAGES = {
 
   connections: ["Connections", "link", "teal", connectionsPage],
   assistant: ["Assistant", "wand", "purple", assistantPage],
+  tricks: ["Tricks", "star", "orange", tricksPage],
+  routines: ["Routines and briefing", "clock", "red", routinesPage],
   history: ["Chat history", "chat", "green", () => {
     const list = h(".rows");
     const show = async () => {
@@ -350,8 +353,9 @@ const PAGES = {
       group("Raspberry Pi", "After a shutdown, unplug the Pi and plug it back in to start it again.", action("Restart the Pi", sure("reboot", "Restart the Pi?", "It takes about 2 minutes.", "Restart", "Restarting the Pi")), danger("Shut down", sure("poweroff", "Shut down the Pi?", "To turn it back on, you'll have to unplug it and plug it back in.", "Shut down", "Shutting down. Wait 20 seconds before you unplug it."))))];
   }]
 };
-const SECTIONS = [["assistant", "wifi", "connections"], ["voice", "personality", "face", "listening", "camera"], ["google", "history", "devices"], ["update", "health", "backup", "power"]];
+const SECTIONS = [["assistant", "tricks", "routines"], ["wifi", "connections"], ["voice", "personality", "face", "listening", "camera"], ["google", "history", "devices"], ["update", "health", "backup", "power"]];
 const FIND = {
+  tricks: "learn teach skills new", routines: "morning briefing schedule every day watch news",
   assistant: "claude key full control pi fix install jobs undo hardware parts root",  wifi: "network internet hotspot phone password setup", connections: "weather calendar home assistant lights shortcuts webhook", voice: "accent volume depth deeper pause sound", personality: "name attitude swearing kids notes remember", face: "monster carpet hat smoking captions words sleep nap",
   listening: "wake phrase interrupt mic answer speed", camera: "viewfinder mirror rotate screen flip upside", google: "key limit questions models web search cost", history: "chats record erase", devices: "phones remove access", update: "version new automatic", health: "test speaker mic check log temperature storage speed", backup: "restore download", power: "restart shut down off"
 };
@@ -418,6 +422,7 @@ function assistantPage() {
     now.hidden = !o.asking && !o.busy;
     jobs.replaceChildren(h("h2", {}, "Jobs"), h(".rows", {}, o.jobs.length ? o.jobs.map(j => {
       const box = h(".stack", {}, h("button.top", { type: "button", "aria-expanded": String(open.has(j.id)), onclick: () => { open.has(j.id) ? open.delete(j.id) : open.add(j.id); was = ""; show(o); } }, h("span", {}, j.task), h("span.soft.small.num", {}, ago(j.at))), h("p.soft", {}, j.answer || "Working…"));
+      if (open.has(j.id) && j.more) box.append(h("p.small.said", {}, j.more));
       if (open.has(j.id)) box.append(h(".steps2", {}, j.steps.length ? j.steps.map(step) : h("p.small.soft", {}, "No steps")), h("p.small.soft", {}, `Took ${plural(j.took || 0, "second")}, and cost ${(j.usd * 100).toFixed(2)} cents`));
       return box;
     }) : spare("Nothing yet")));
@@ -426,16 +431,56 @@ function assistantPage() {
   const tick = async () => { if (route !== "assistant" || !jobs.isConnected) return; try { await load(); } catch (e) { if (!was) jobs.replaceChildren(h(".rows", {}, spare(e.message))); } setTimeout(tick, 2000); };
   setTimeout(tick, 0);
   const box = h("textarea.in", { rows: 1, maxLength: 1500, placeholder: "How hot is he running?", "aria-label": "Ask the assistant" });
-  const form = h("form.composer", { onsubmit: press(async () => { if (!box.value.trim()) return false; show(await ask({ what: "ask", task: box.value })); box.value = ""; }) }, box, h("button.send", { type: "submit", "aria-label": "Send" }, icon("up")));
+  let kind = "pi";
+  const about = { pi: "Checks or changes the Pi itself.", ask: "Thinks it through. No web, no picture.", research: "Searches the web first. A few cents each.", look: "Takes a sharp photo with his camera first. Hold things 1 to 2 feet away." };
+  const hint = h("p.small.soft", {}, about.pi), seg = h(".seg", { role: "group", "aria-label": "What kind of question" }, [["pi", "The Pi"], ["ask", "Question"], ["research", "Research"], ["look", "Look"]].map(([k, t]) => h("button", { type: "button", "aria-pressed": String(k === kind), onclick: e => { kind = k; for (const b of seg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); hint.textContent = about[k]; box.placeholder = { pi: "How hot is he running?", ask: "Is this lease clause normal?", research: "What does this game sell for?", look: "Does this cartridge look real?" }[k]; } }, t)));
+  const form = h("form.composer", { onsubmit: press(async () => { if (!box.value.trim()) return false; show(await ask({ what: "ask", task: box.value, kind: kind === "pi" ? "pi" : "ask", look: kind === "look", research: kind === "research" })); box.value = ""; }) }, box, h("button.send", { type: "submit", "aria-label": "Send" }, icon("up")));
   box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
   const why = S.him.helper?.ready;
   return [h(".page", {},
-    h("p.foot", { style: "padding:0 4px" }, `Claude looks after the Pi itself. Ask here, or tell ${names} what you want. Looking around never needs your OK. Every change waits for you to hold his button.`),
-    S.claude_key ? group(null, S.on && why ? why : null, form) : group(null, "Make one at platform.claude.com, under API keys. It's billed separately from your Claude plan. It stays on the Pi.", action("Add a Claude key", addKey)),
+    h("p.foot", { style: "padding:0 4px" }, `Claude looks after the Pi, answers hard questions, does research, and studies photos. Ask here, or tell ${names} to “ask Claude.” Every change to the Pi waits for you to hold his button.`),
+    S.claude_key ? group(null, S.on && why && !S.him.helper?.can_ask ? why : null, h(".stack", {}, seg, hint), form) : group(null, "Make one at platform.claude.com, under API keys. It's billed separately from your Claude plan. It stays on the Pi.", action("Add a Claude key", addKey)),
     now, jobs,
     h("section.group", {}, h("h2", {}, "Hardware"), parts, h(".rows", {}, action("Check every part", press(async () => { const o = await ask({ what: "hardware" }); parts.replaceChildren(h(".rows", {}, Object.entries(o.parts).map(([k, v]) => h("details.stack", {}, h("summary", {}, k[0].toUpperCase() + k.slice(1)), h("pre", {}, v))))); }), { note: "Free, and it doesn't use Claude" }))),
     group("Settings", `It stops at the daily limit. Claude sees what the assistant looks at, but saved keys, passwords, chats, and recordings are hidden from it.`, toggle("helper", "Use the assistant"), (() => { const r = row("Used today", { value: "" }); r.id = "spent"; return r; })(), range("helper_cents", "Daily limit", 5, 300, 5, v => v < 100 ? `${v} cents` : `$${(v / 100).toFixed(2)}`),
-      select("helper_model", "Claude model", [["claude-haiku-5-5", "Haiku, cheapest"], ["claude-sonnet-5-6", "Sonnet, smarter"]]), S.claude_key && action("Replace the Claude key", addKey), S.claude_key && danger("Remove the Claude key", press(async () => { if (!await sheet({ title: "Remove the Claude key?", say: "The assistant stops working until you add one.", go: "Remove", bad: true })) return false; await tell("claude_key", { key: "" }); S.claude_key = false; draw(); }, "Removed"))))];
+      select("helper_model", "Claude model", [["claude-haiku-5-5", "Haiku, cheapest"], ["claude-sonnet-5-6", "Sonnet, smarter"]], "For looking after the Pi"), select("brain_model", "Claude model", [["claude-haiku-5-5", "Haiku, cheapest"], ["claude-sonnet-5-6", "Sonnet, smarter"]], "For questions, research, photos, and tricks"), S.claude_key && action("Replace the Claude key", addKey), S.claude_key && danger("Remove the Claude key", press(async () => { if (!await sheet({ title: "Remove the Claude key?", say: "The assistant stops working until you add one.", go: "Remove", bad: true })) return false; await tell("claude_key", { key: "" }); S.claude_key = false; draw(); }, "Removed"))))];
+}
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const sayDays = d => d.length === 7 ? "Every day" : d.join() === "0,1,2,3,4" ? "Weekdays" : d.join() === "5,6" ? "Weekends" : d.map(i => DAYS[i]).join(", ");
+const clock12 = t => new Date("2026-01-01T" + t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function dayPick(on, change) {
+  const set = new Set(on), box = h(".seg.days", { role: "group", "aria-label": "Days" }, DAYS.map((d, i) => h("button", { type: "button", "aria-pressed": String(set.has(i)), "aria-label": d, onclick: e => { set.has(i) && set.size > 1 ? set.delete(i) : set.add(i); e.currentTarget.setAttribute("aria-pressed", String(set.has(i))); change?.([...set].sort()); } }, d[0])));
+  box.days = () => [...set].sort(); return box;
+}
+function tricksPage() {
+  const list = h("section.group"), box = h("textarea.in", { rows: 1, maxLength: 800, placeholder: "Tell me the Knicks score", "aria-label": "What should he learn?" });
+  const show = o => list.replaceChildren(h("h2", {}, "What he knows"), h(".rows", {}, o.tricks.length ? o.tricks.map(t => {
+    const out = h("p.small.soft"), el = h(".stack", {}, h("strong", {}, t.title), h("p.soft", {}, t.description), out, h("details", {}, h("summary", {}, "See the program"), h("pre", {}, t.code)),
+      h(".top", {}, h("button.textbtn", { type: "button", onclick: press(async () => { out.textContent = "Trying…"; try { out.textContent = "He got: " + (await tell("tricks", { what: "try", name: t.name })).said; } catch (e) { out.textContent = e.message; } }) }, "Try it"),
+        h("button.textbtn.bad", { type: "button", onclick: press(async () => { if (!await sheet({ title: `Forget ${t.title}?`, say: "He'd have to learn it again.", go: "Forget", bad: true })) return false; show(await tell("tricks", { what: "forget", name: t.name })); }, "Forgotten") }, "Forget")));
+    return el;
+  }) : h(".empty", {}, h("strong", {}, "No tricks yet"), h("span", {}, "Teach him one here, or say “learn to flip a coin.”"))));
+  tell("tricks", { what: "list" }).then(show, e => list.replaceChildren(h(".rows", {}, spare(e.message))));
+  const form = h("form.composer", { onsubmit: press(async () => { if (!box.value.trim()) return false; await tell("helper", { what: "ask", kind: "learn", task: box.value }); box.value = ""; location.hash = "assistant"; }, "Claude is writing it. Watch his screen for the question.") }, box, h("button.send", { type: "submit", "aria-label": "Teach him" }, icon("up")));
+  return [h(".page", {}, group("Teach him a trick", "Claude writes it and tries it out, then you hold his button to allow it. Tricks can use the internet, but they can't see your files or change the Pi.", form), list)];
+}
+function routinesPage() {
+  const page = h(".page"), send = more => tell("routines", more);
+  const show = r => {
+    const b = r.briefing, on = h("input.switch", { type: "checkbox", role: "switch", id: "brief", checked: b.on, onchange: async e => { try { show(await send({ what: "briefing", on: e.target.checked })); } catch (x) { toast(x.message); } } });
+    page.replaceChildren(
+      group("Morning briefing", "Weather, today's calendar, reminders, and what you're watching. Weather and calendars come from Connections.", h("label.r", { htmlFor: "brief" }, h("span.t", {}, "Give me a briefing"), on),
+        h(".r", {}, h("label.t", { htmlFor: "briefat" }, "Time"), h("input.in", { type: "time", id: "briefat", value: b.at, onchange: async e => { if (e.target.value) try { show(await send({ what: "briefing", at: e.target.value })); } catch (x) { toast(x.message); } } })),
+        h(".stack", {}, h("span", {}, "Days"), dayPick(b.days, d => send({ what: "briefing", days: d }).catch(x => toast(x.message)))), action("Give it now", press(() => send({ what: "now" }), "Coming up"))),
+      group("Watching", "Claude looks these up for each briefing, which costs a few cents.", r.watching.map(t => row(t, { end: h("button.textbtn.bad", { type: "button", onclick: press(async () => show(await send({ what: "watch", text: t, on: false }))) }, "Stop") })), action("Watch something", press(async () => { const f = await sheet({ title: "Watch something", body: h(".rows", {}, field("Topic", { name: "t", maxLength: 120, required: true, placeholder: "The Knicks" })) }); if (!f) return false; show(await send({ what: "watch", text: val(f, "t") })); }))),
+      group("Other routines", "He does these by himself, out loud. You can also say “every weekday at 8, tell me the Knicks score.”", r.list.map(x => row(x.what, { note: `${sayDays(x.days)} at ${clock12(x.at)}`, end: h("button.textbtn.bad", { type: "button", onclick: press(async () => show(await send({ what: "remove", id: x.id }))) }, "Remove") })), action("Add a routine", press(async () => {
+        const days = dayPick([0, 1, 2, 3, 4, 5, 6]), f = await sheet({ title: "New routine", body: [h(".rows", {}, field("Do this", { name: "w", maxLength: 300, required: true, placeholder: "Tell me a joke" }), field("Time", { name: "a", type: "time", required: true, value: "08:00" })), days] });
+        if (!f) return false; show(await send({ what: "add", text: val(f, "w"), at: val(f, "a"), days: days.days() }));
+      }, "Saved"))));
+  };
+  page.append(h(".rows", {}, spare("Loading…")));
+  send({ what: "list" }).then(show, e => page.replaceChildren(h(".rows", {}, spare(e.message))));
+  return [page];
 }
 const addKey = press(async () => {
   const f = await sheet({ title: "Claude key", say: "Only do this on your own Wi-Fi.", body: h(".rows", {}, field("Key", { name: "key", type: "password", required: true, placeholder: "sk-ant-…" })) });
@@ -502,7 +547,7 @@ function healthPage() {
   const stat = (v, name) => v != null && h("", {}, h("b.num", {}, v), h("span", {}, name));
   const secs = v => `${v} s`;
   const stats = [stat(p.temp != null ? `${Math.round(p.temp * 9 / 5 + 32)}°F` : null, "Temperature"), stat(p.memory != null ? p.memory + "%" : null, "Memory in use"), stat(p.disk_free != null ? p.disk_free + " GB" : null, "Storage free"), stat(p.wifi != null ? p.wifi + "%" : null, "Wi-Fi signal"),
-    stat({ good: "Good", "was low": "Was low", "low now": "Too low" }[p.power], "Power supply"), stat(p.up != null ? p.up > 86400 ? plural(Math.floor(p.up / 86400), "day") : plural(Math.max(1, Math.round(p.up / 3600)), "hour") : null, "Running for"), stat(sp.start ? secs(Math.round(sp.start.ready)) : null, sp.before ? `To turn on (was ${Math.round(sp.before)} s)` : "To turn on"), stat(sp.answers ? secs(sp.answers) : null, "To answer you")].filter(Boolean);
+    stat({ good: "Good", "was low": "Was low", "low now": "Too low" }[p.power], "Power supply"), stat(p.up != null ? p.up > 86400 ? plural(Math.floor(p.up / 86400), "day") : plural(Math.max(1, Math.round(p.up / 3600)), "hour") : null, "Running for"), stat(sp.start ? secs(Math.round(sp.start.ready)) : null, sp.before ? `To turn on (was ${Math.round(sp.before)} s)` : "To turn on"), stat(sp.answers ? secs(sp.answers) : null, "To answer you"), stat(sp.behind != null ? sp.behind < .15 ? "Keeping up" : secs(sp.behind) : null, sp.behind < .15 ? "In chats" : "Behind you, at worst")].filter(Boolean);
   if (stats.length % 2) stats.push(h(""));
   return [h(".page", {}, group(null, null, h(".stats", {}, stats)),
     h("section.group", {}, h("h2", {}, "Checkup"), h(".rows", {}, checks, action("Check everything", press(async () => { const { checks: all } = await tell("checkup"); checks.replaceChildren(...all.map(c => row(c.what, { note: c.more || null, end: h("span." + (c.good ? "ok" : "no"), {}, c.good ? "Good" : "Needs attention") }))); })))),
@@ -519,7 +564,7 @@ function draw() {
   const link = (id, cls) => h("a", { href: "#" + id, "aria-current": (cls ? here : route) === id ? "page" : null }, cls || !PAGES[id][2] ? icon(PAGES[id][1]) : chip(PAGES[id][1], PAGES[id][2]), PAGES[id][0]);
   tabs.replaceChildren(...top.map(id => link(id, true)));
   const keep = sidebar.scrollTop;
-  sidebar.replaceChildren(h(".me", {}, h("img", { src: "/icon.png", alt: "" }), h("", {}, h("strong", {}, S.settings.name), h("small#mestate"))), h("nav", { "aria-label": "Main" }, link("home"), link("recordings")), ...SECTIONS.map((ids, i) => h("nav", { "aria-label": ["Network", "Character", "Privacy", "Device"][i] }, ids.map(id => link(id)))));
+  sidebar.replaceChildren(h(".me", {}, h("img", { src: "/icon.png", alt: "" }), h("", {}, h("strong", {}, S.settings.name), h("small#mestate"))), h("nav", { "aria-label": "Main" }, link("home"), link("recordings")), ...SECTIONS.map((ids, i) => h("nav", { "aria-label": ["Claude", "Network", "Character", "Privacy", "Device"][i] }, ids.map(id => link(id)))));
   sidebar.scrollTop = keep;
   main.className = route === "home" ? "wide" : "";
   main.replaceChildren(h("header.head", {}, here !== route && h("a.back", { href: "#settings" }, icon("back"), "Settings"), h("h1", { tabIndex: -1 }, route === "home" ? S.settings.name : PAGES[route][0])), ...PAGES[route][3]());

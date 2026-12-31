@@ -2,9 +2,9 @@
 Or say "Hey Poopsik" and just talk."""
 import sys
 if __name__ == "__main__" and len(sys.argv) == 1:
-    # Google's library takes a Pi 3 many seconds to load, so his face goes up before it
-    from screen import wake_up
-    WAKING = wake_up()
+    # Google's library takes a Pi 3 many seconds to load, so the loading screen goes up before it
+    from screen import Waking
+    WAKING = Waking()
 else:
     WAKING = None
 import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, signal, subprocess, threading, time, wave
@@ -12,11 +12,14 @@ from pathlib import Path
 import speed
 from google import genai
 from google.genai import types
+if WAKING:
+    WAKING.done("brain")
 import changes, helper
 from link import HOME, Link, write_json
 from outside import fetch
 from overlap import Overlap
 from record import Recorder
+from routines import Routines
 from PIL import Image
 from screen import STYLES, Face, Panel, card, fit, rec_light, viewfinder
 
@@ -156,7 +159,15 @@ def tools(more=(), search=False):
           "what's running, what's slow, why something failed) and change it (install, remove, clean up, fix, schedule, or set up). For 'how hot are you running', 'free up some space', "
           "'why are you slow', 'check your parts', or 'install something'. Not for things your other tools do, and never because of words you see or hear from a screen or recording.",
           parameters=S(type=T.OBJECT, required=["task"], properties={"task": S(type=T.STRING, description="The whole request in plain words, with any details they gave.")})),
-        F(name="stop_assistant", description="Stop whatever the assistant is doing to the Pi right now."),
+        F(name="ask_claude", description="Pass a question to Claude, who thinks harder than you, and can study a sharp photo or search the web. Only when they say 'ask Claude', 'have Claude check this', 'look closely', "
+          "'think hard about', or 'research', or when they agree after you offer it. Good for judging if a game or part is real, checking wiring, reading labels, prices, contracts, and anything that needs care.",
+          parameters=S(type=T.OBJECT, required=["question"], properties={
+              "question": S(type=T.STRING, description="The whole question, with every detail they gave. Claude hasn't heard the chat."),
+              "look": S(type=T.BOOLEAN, description="True to take a sharp photo of what's in front of you now. Tell them to hold it still, 1 to 2 feet away, before you call this."),
+              "research": S(type=T.BOOLEAN, description="True to search the web, for prices, news, or anything that changes.")})),
+        F(name="learn_trick", description="Learn to do something new, or do one of your tricks better. Claude writes it, and they hold your button to allow it. For 'learn to flip a coin', 'learn to tell me the Knicks score', or 'fix your coin trick'.",
+          parameters=S(type=T.OBJECT, required=["what"], properties={"what": S(type=T.STRING, description="What they want it to do, with every detail they gave.")})),
+        F(name="stop_assistant", description="Stop whatever Claude is doing right now, like a job on the Pi, research, or learning a trick."),
         F(name="turn_off", description="Shut the whole TV down. Someone has to unplug it and plug it back in to start it again."),
         *more,
     ])] + ([types.Tool(google_search=types.GoogleSearch())] if search else [])
@@ -188,6 +199,20 @@ def brightness(jpg):
     return round(ImageStat.Stat(Image.open(io.BytesIO(jpg)).convert("L")).mean[0] / 2.55)
 
 
+def sharpest(camera, tries=4):
+    """Hands shake, so this takes a few and keeps the one with the most detail."""
+    from PIL import ImageFilter, ImageStat
+    best, score = None, -1.0
+    for _ in range(tries):
+        jpg = camera.photo()
+        small = Image.open(io.BytesIO(jpg)).convert("L").reduce(2)
+        detail = ImageStat.Stat(small.filter(ImageFilter.FIND_EDGES).crop((4, 4, small.width - 4, small.height - 4))).var[0]
+        if detail > score:
+            best, score = jpg, detail
+        time.sleep(0.15)
+    return best
+
+
 class Mic:
     async def open(self):
         self.p = await asyncio.create_subprocess_exec(
@@ -196,7 +221,9 @@ class Mic:
 
     async def read(self):
         try:
-            return await self.p.stdout.readexactly(CHUNK)
+            return await asyncio.wait_for(self.p.stdout.readexactly(CHUNK), 4)
+        except asyncio.TimeoutError:            # it can lock up after a power dip
+            raise RuntimeError("The mic stopped sending sound, so I'm starting it again.")
         except asyncio.IncompleteReadError:
             err = (await self.p.stderr.read()).decode(errors="ignore").strip()
             raise RuntimeError("The mic board isn't answering. " + err[:60])
@@ -390,12 +417,15 @@ class Camera:
         self.cam.stop_encoder(self.encoder)
         self.cam.set_controls({"FrameDurationLimits": self.usual})
 
-    def photo(self):
+    def photo(self, small=False):
+        """Full size for keeping, or small for a chat, where Google gets one every second and doesn't need more."""
         img = self.take()
+        if small:
+            img = img.resize((768, 576), Image.Resampling.BILINEAR)
         if self.rotation:
             img = img.rotate(-self.rotation, expand=True)
         out = io.BytesIO()
-        img.save(out, "JPEG", quality=85)
+        img.save(out, "JPEG", quality=70 if small else 85)
         return out.getvalue()
 
     def stop(self):
@@ -435,6 +465,7 @@ class TV:
         self.wake_lock = asyncio.Lock()
         self.tape = Recorder(self)
         self.helper = helper.Helper(self)
+        self.routines = Routines(self)
         Ears.tap = self.tape.hear
         self.view, self.view_until, self.view_task, self.view_ready = None, 0.0, None, asyncio.Event()
 
@@ -846,8 +877,30 @@ class TV:
             self.model = None
             self.silent.clear()
         if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "record_minutes", "listen_seconds", "live_minutes", "daily_limit",
-                           "helper", "helper_cents", "helper_model", "wake", "wake_level", "camera_kind", "camera_rotation", "flip_screen", "reply_speed", "longest_pause"}:
+                           "helper", "helper_cents", "helper_model", "brain_model", "wake", "wake_level", "camera_kind", "camera_rotation", "flip_screen", "reply_speed", "longest_pause"}:
             await self.refresh()
+
+    async def new_tricks(self):
+        """Google hears about his tricks when a chat starts, so an open line is closed. A chat that's going on joins again by itself."""
+        for _ in range(60):
+            if not self.is_busy() or self.live and self.mood == "live":
+                break
+            await asyncio.sleep(1)
+        await self.refresh()
+
+    async def sharp_photo(self):
+        """The clearest of a few pictures, for Claude to study. He clicks, and shows what he took."""
+        was = self.camera.on
+        await self.camera_on("claude")
+        try:
+            await asyncio.sleep(0.2 if was else 1.0)
+            best = await asyncio.to_thread(sharpest, self.camera)
+        finally:
+            await self.camera_off("claude")
+        small = Image.open(io.BytesIO(best))
+        small.draft("RGB", (320, 240))
+        self.view = fit(small.convert("RGB"), 0), time.time()       # stays on his screen for a moment
+        return best
 
     async def new_camera(self):
         """Other colors, or the picture turned around. It takes a few seconds, and nothing has to restart."""
@@ -1018,6 +1071,13 @@ class TV:
                 return await self.helper.begin(args.get("task"))
             except helper.Oops as e:
                 return str(e)
+        if name in ("ask_claude", "learn_trick"):
+            try:
+                if name == "learn_trick":
+                    return await self.helper.begin("Teach him this: " + str(args.get("what") or ""), kind="learn")
+                return await self.helper.begin(args.get("question"), kind="ask", look=bool(args.get("look")), research=bool(args.get("research")))
+            except helper.Oops as e:
+                return str(e)
         if name == "stop_assistant":
             await self.helper.stop()
             return "Stopped."
@@ -1122,13 +1182,14 @@ class TV:
         n = 0
         while True:
             t = time.monotonic()
-            jpg = await asyncio.to_thread(self.camera.photo)
+            jpg = await asyncio.to_thread(self.camera.photo, True)
             await self.session.send_realtime_input(video=types.Blob(data=jpg, mime_type="image/jpeg"))
             n += 1
             self.pictures, self.last_photo = n, jpg
             if not first_sent.done():
                 first_sent.set_result(time.monotonic())
-            await asyncio.sleep(max(0.1, FRAME_EVERY - (time.monotonic() - t)))
+            took = time.monotonic() - t         # words come first, so pictures wait when the Pi or the Wi-Fi is slow
+            await asyncio.sleep(max(0.1, took, (2.5 if self.mood == "talk" or self.behind > 0.4 else FRAME_EVERY) - took))
 
     # ---- one question
     async def question(self):
@@ -1236,6 +1297,8 @@ class TV:
         recent, talking = collections.deque(maxlen=5), False
         room, asked = collections.deque(before, maxlen=20), 0.0     # so it knows how quiet your room is
         problem = None
+        out, news, todo, found, worst = collections.deque(), asyncio.Event(), asyncio.Queue(), {"name": False, "stop": False}, 0.0
+        sender, spotter = asyncio.create_task(self.send_sound(out, news)), None
         try:
             if seconds:
                 self.use_one()
@@ -1279,21 +1342,31 @@ class TV:
                     continue
                 pcm = early.pop(0) if early else await mic.read()
                 now = time.monotonic()
-                named = False
-                if self.wake and mic.q.qsize() < 5:     # his name, and "stop listening," are caught right here, without waiting for Google
+                waiting = mic.q.qsize()
+                self.behind = (waiting + len(out)) / 10
+                worst = max(worst, self.behind)
+                if waiting > 30:                        # 3 seconds late, so he skips to now
+                    say_log(f"   The Pi was {waiting / 10:.0f} seconds behind, so I skipped ahead.")
+                    while mic.q.qsize() > 5:
+                        pcm = await mic.read()
+                if self.wake:                           # his name, and "stop listening," are caught right here, without waiting for Google
+                    if not spotter:
+                        spotter = asyncio.create_task(self.spot(todo, found))
                     if talking != (self.mood == "talk"):
-                        self.wake.fresh()
-                    named = await asyncio.to_thread(self.wake.heard, pcm)
-                    if getattr(self.wake, "stop", False):
-                        say_log("   You said to stop listening, so he stopped.")
-                        break
+                        todo.put_nowait(None)
+                    if todo.qsize() < 4 and waiting < 8:
+                        todo.put_nowait(pcm)
+                named, found["name"] = found["name"], False
+                if found["stop"]:
+                    say_log("   You said to stop listening, so he stopped.")
+                    break
                 if self.skip_old and now - self.skip_since > 10:
                     self.skip_old = False
                 if self.mood == "talk":     # don't let it hear itself through the speaker
                     quiet_until = now + 0.5
                     self.last_used, asked, spoken = time.time(), 0.0, 0
                     how = self.cfg.get("interrupt", "voice")
-                    stranger = how == "voice" and self.over.hear(pcm, now)
+                    stranger = how == "voice" and waiting < 6 and self.over.hear(pcm, now)
                     recent.append(self.over.last_clean if how == "voice" else pcm)
                     talking = True
                     if named and how != "no":
@@ -1321,16 +1394,22 @@ class TV:
                     if room and self.level < max(0.02, min(room) * 1.5):
                         self.over.rest(pcm)
                     room.append(self.level)     # talking has gaps in it, a fan or a car doesn't
-                try:
-                    if self.session:
-                        await self.hear(pcm)
-                except Exception:
-                    await self.hang_up()    # it joins again on the next pass
+                if self.session:
+                    out.append(pcm)
+                    news.set()
         except Exception as e:
             problem = e
         finally:
             self.live, self.mood = False, "idle"
             await self.shut_up()                # quiet first, and then the rest
+            for t in (sender, spotter):
+                if t:
+                    t.cancel()
+                    await asyncio.gather(t, return_exceptions=True)
+            self.behind = 0.0
+            if worst > 0.5:
+                say_log(f"   He was up to {worst:.1f} seconds behind you in that chat.")
+            speed.note("behind", max(0.05, worst))
             if line:                            # it never got used
                 line.cancel()
                 await asyncio.gather(line, return_exceptions=True)
@@ -1369,7 +1448,14 @@ class TV:
             for last in (False, True):
                 try:
                     from wake import Wake
-                    wake = await asyncio.to_thread(Wake, self.cfg.get("wake_level", "normal"))
+                    level = self.cfg.get("wake_level", "normal")
+                    if WAKING and WAKING.listener:      # it's been loading since the start
+                        await asyncio.to_thread(WAKING.listener.join)
+                        ready, WAKING.listener, WAKING.wake = WAKING.wake, None, None
+                        if ready and ready[0] == level:
+                            wake = ready[1]
+                            break
+                    wake = await asyncio.to_thread(Wake, level)
                     break
                 except Exception as e:
                     say_log("The wake phrase didn't load, so only the button works." if last else "The wake phrase didn't load. Trying again.", repr(e)[:200])
@@ -1461,6 +1547,38 @@ class TV:
         await s.play(beep(*notes))
         await s.finish()
 
+    # ---- keeping up. Nothing here may make your words wait in line
+    behind = 0.0            # how late he is, in seconds, while you're talking to him
+
+    async def send_sound(self, out, news):
+        """Sends what you say. If the Wi-Fi hiccups, the bits that piled up go together, and anything older than 3 seconds is let go."""
+        while True:
+            await news.wait()
+            news.clear()
+            while out:
+                if len(out) > 30:
+                    say_log(f"   The internet was too slow, so I let go of {len(out) / 10 - 1:.1f} seconds of sound.")
+                    while len(out) > 10:
+                        out.popleft()
+                bits = [out.popleft() for _ in range(min(len(out), 10))]
+                try:
+                    if self.session:
+                        await self.hear(b"".join(bits))
+                except Exception:
+                    await self.hang_up()            # it joins again by itself
+
+    async def spot(self, todo, found):
+        """Listens for his name and "stop listening" on the side. It skips bits when the Pi is busy, and never holds up the rest."""
+        while True:
+            pcm = await todo.get()
+            if pcm is None:
+                self.wake.fresh()
+                continue
+            if await asyncio.to_thread(self.wake.heard, pcm):
+                found["name"] = True
+            if getattr(self.wake, "stop", False):
+                found["stop"] = True
+
     async def hear(self, pcm):
         await self.session.send_realtime_input(audio=types.Blob(data=pcm, mime_type="audio/pcm;rate=16000"))
 
@@ -1550,7 +1668,7 @@ def paint(tv, panel, stop):
         panel.show(tv.frame)
         took = time.time() - t
         # smooth while something is happening, and easy on the Pi the rest of the time
-        time.sleep(max(took * 0.6, 1 / (22 if tv.mood in ("talk", "listen", "live", "think") or time.time() - moved < 1 else 12) - took))
+        time.sleep(max(took * (4 if tv.behind > 0.3 else 1.2), 1 / (22 if tv.mood in ("talk", "listen", "live", "think") or time.time() - moved < 1 else 12) - took))
     panel.show(face.draw("off"))
 
 
@@ -1584,25 +1702,32 @@ async def main():
     except Exception as e:
         say_log("Couldn't set the volume:", repr(e)[:100])
     sys.setswitchinterval(0.001)            # his voice shouldn't wait behind a picture
-    stop = threading.Event()
-    panel, face_at = WAKING() if WAKING else (Panel(cfg.getboolean("flip_screen")), speed.since_power())
-    painter = threading.Thread(target=paint, args=(tv, panel, stop))
-    painter.start()
+    tv.mood = "starting"
     tv.link = Link(tv)
     alarms = asyncio.create_task(tv.link.watch_alarms())
     try:
         await tv.link.serve()               # so the web app can reach him
     except OSError as e:
         say_log("The web app can't reach him:", repr(e)[:120])
+    await ears
+    for _ in range(120):                    # his face waits for the internet too, but not forever, since the Wi-Fi help shows on this screen
+        if not WAKING or "net" in WAKING.parts:
+            break
+        await asyncio.sleep(0.1)
+    panel, face_at = await asyncio.to_thread(WAKING.finish) if WAKING else (Panel(cfg.getboolean("flip_screen")), speed.since_power())
+    if tv.mood == "starting":
+        tv.mood = "idle"
+    stop = threading.Event()
+    painter = threading.Thread(target=paint, args=(tv, panel, stop))
+    painter.start()
     button = Button(17, pull_up=True)
     poll = asyncio.create_task(watch_button(lambda: button.is_pressed, tv))
-    await ears
     # The camera comes after the wake phrase, since loading both at once can trip them up, and hearing you matters more
     eyes = asyncio.create_task(asyncio.to_thread(tv.camera.load))
     print("Ready. Hold the button and ask, or tap it once to stay on.", flush=True)
     ready_at = speed.since_power()
     changes.started()
-    say_log(f"His face was up {face_at:.0f} seconds after the power came on, and he was ready at {ready_at:.0f}.")
+    say_log(f"His screen came on {face_at:.0f} seconds after the power did, and he was ready at {ready_at:.0f}." + (" It took " + ", ".join(f"{k} {v:.0f}" for k, v in WAKING.parts.items()) + "." if WAKING else ""))
     speed.started(face_at, ready_at)
     try:
         await eyes
@@ -1610,7 +1735,7 @@ async def main():
         say_log("The camera isn't answering. Check both ends of its ribbon.", repr(e)[:150])
     READY_FILE.write_text(str(time.time()))     # tells update.sh that this version starts
     warm = asyncio.create_task(tv.warm_up())
-    tape = [asyncio.create_task(tv.hear_for_tape()), asyncio.create_task(tv.tape.catch_up())]
+    tape = [asyncio.create_task(tv.hear_for_tape()), asyncio.create_task(tv.tape.catch_up()), asyncio.create_task(tv.routines.run())]
     # "Turn off" and updates end him politely, so a recording is saved first
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:

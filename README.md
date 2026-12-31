@@ -76,10 +76,13 @@ Set `setup_wifi = no` if you don't want that.
 
 `nethelper.py` is the only part that can change the Wi-Fi. tv-update installs it for root, and it never shows a password.
 
-## The assistant
+## The assistant, tricks, and routines
 
 Google hears you, and hands over anything about the Pi itself. Claude works out what to do (`helper.py`). It needs its own key, which you add in the app, and stops at `helper_cents` a day.
 
 `roothelper.py` is the only part with root. It can look at almost anything, from a closed room with no internet, no way to change anything, and no view of saved keys, passwords, chats, or recordings.
 Any change waits until someone holds his button for a second and a half. That's read by the root part itself, so neither Claude nor anything on your network can answer for you.
 It keeps the old version of each file it saves, and undoes a change by itself if he or the network stops working. tv-update tests the closed room, and looking stays off if the test fails.
+
+The same assistant answers hard questions, searches the web, and studies a photo (`ask_claude`). It also writes tricks (`tricks.py`): small programs that run in a second closed room, with the internet but with no view of anyone's files.
+`routines.py` has the briefing, and anything he does at a set time.

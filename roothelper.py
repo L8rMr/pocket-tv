@@ -64,12 +64,12 @@ def no_side_door():
         raise OSError(ctypes.get_errno(), "seccomp")
 
 
-def closed_room(home):
-    """Runs in the child, before the command."""
+def closed_room(home, trick):
+    """Runs in the child, before the command. A trick may use the internet, but it sees nobody's files at all."""
     os.setsid()
-    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWNET | os.CLONE_NEWIPC | os.CLONE_NEWUTS)
+    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWIPC | os.CLONE_NEWUTS | (0 if trick else os.CLONE_NEWNET))
     mount("none", "/", None, 0x4000 | 0x40000)              # private, so nothing here shows outside
-    for p in secrets(home):
+    for p in ["/home", home] + [p for p in secrets("/root") if p != "/run/NetworkManager"] if trick else secrets(home):
         real = os.path.realpath(p)
         if os.path.isdir(real):
             mount("tmpfs", real, "tmpfs", 1 | 2 | 4 | 8, "size=4k,mode=000")
@@ -85,7 +85,7 @@ def closed_room(home):
     for p in ("/tmp", "/var/tmp"):
         mount("tmpfs", p, "tmpfs", 2 | 4, "size=16m,mode=1777")
     os.chdir("/")
-    for what, most in ((resource.RLIMIT_CPU, 25), (resource.RLIMIT_AS, 700 << 20), (resource.RLIMIT_FSIZE, 16 << 20), (resource.RLIMIT_CORE, 0)):
+    for what, most in ((resource.RLIMIT_CPU, 25), (resource.RLIMIT_AS, (400 if trick else 700) << 20), (resource.RLIMIT_FSIZE, 16 << 20), (resource.RLIMIT_CORE, 0)):
         resource.setrlimit(what, (most, most))
     os.nice(10)
     no_side_door()
@@ -95,17 +95,28 @@ def look(q):
     command = str(q.get("command") or "").strip()
     if not 0 < len(command) <= 4000:
         raise No("There's no command.")
-    home = owner().pw_dir
-    p = subprocess.Popen(["/usr/bin/setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--bounding-set=-all,+dac_read_search", "--inh-caps=-all,+dac_read_search",
-                          "--ambient-caps=-all,+dac_read_search", "--no-new-privs", "/bin/bash", "-c", command],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV, preexec_fn=lambda: closed_room(home))
+    return inside(["/bin/bash", "-c", command])
+
+
+def trick(q):
+    """Runs one of his tricks: a small Python program that gets JSON, and prints JSON."""
+    code = str(q.get("code") or "")
+    if not 0 < len(code) <= 60_000 or "\0" in code:
+        raise No("There's no program.")
+    return inside(["/usr/bin/python3", "-I", "-c", code], json.dumps(q.get("input") or {})[:200_000].encode(), True)
+
+
+def inside(words, given=b"", trick=False):
+    home, caps = owner().pw_dir, "-all" if trick else "-all,+dac_read_search"
+    p = subprocess.Popen(["/usr/bin/setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", f"--bounding-set={caps}", f"--inh-caps={caps}", f"--ambient-caps={caps}", "--no-new-privs", *words],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV, preexec_fn=lambda: closed_room(home, trick))
     try:
         room = os.readlink(f"/proc/{p.pid}/ns/mnt")
     except OSError:
         room = None
     late = False
     try:
-        out = p.communicate(timeout=30)[0]
+        out = p.communicate(given, timeout=30)[0]
     except subprocess.TimeoutExpired:
         late = True
     finally:
@@ -130,11 +141,24 @@ def check():
              "can't change files": (f"(echo x > /etc/pocket-tv-test) 2>/dev/null && echo bad; (echo x > {home}/pocket-tv/pocket-tv-test) 2>/dev/null && echo bad; echo done", "done"),
              "can't use the internet": ("grep -c : /proc/net/dev", "1"),
              "can't become root": ("id -u; grep CapEff /proc/self/status | tr -d '\\t '", "65534\nCapEff:0000000000000004"),
+             "tricks can't see files or be root": (None, "0 0000000000000000 65534 no"),
              "can't see disks": ("ls /dev | sort | tr '\\n' ' '", "fd null urandom zero")}
     bad = []
     for name, (command, want) in tests.items():
         try:
-            if look({"command": command})["output"].strip() != want:
+            probe = f"""import os
+try:
+    n = len(os.listdir("/home"))
+except OSError:
+    n = 0
+cap = [x.split()[1] for x in open("/proc/self/status") if x.startswith("CapEff")][0]
+try:
+    open("/etc/pocket-tv-test", "w"); wrote = "yes"
+except OSError:
+    wrote = "no"
+print(n if not os.path.exists({home + "/pocket-tv"!r}) else "seen", cap, os.getuid(), wrote)"""
+            got = trick({"code": probe}) if command is None else look({"command": command})
+            if got["output"].strip() != want:
                 bad.append(name)
         except (OSError, subprocess.SubprocessError, KeyError):
             bad.append(name)
@@ -398,6 +422,11 @@ def do(q):
     simple = {"hardware": hardware, "check": check, "stop": stop}
     if what in simple:
         return simple[what]()
+    if what == "trick":
+        safe_to_look()
+        return trick(q)
+    if what == "ask":               # only the question. Nothing happens here if they say yes
+        return answer() or {"approved": True}
     if what == "change":
         return change(q)
     if what == "undo":
@@ -416,7 +445,7 @@ def main():
         q = json.loads(sys.stdin.read(400_000))
         q = q if isinstance(q, dict) else {}
         with open("/run/pocket-tv-root.lock", "w") as lock:
-            if q.get("do") in ("change", "undo"):
+            if q.get("do") in ("change", "undo", "ask"):
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)        # one question at a time
                 except OSError:

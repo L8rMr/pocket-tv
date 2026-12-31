@@ -184,3 +184,4 @@ h1:focus{outline:none}
 .step details{width:100%}
 summary{cursor:pointer;color:var(--tint);min-height:28px}
 .stack .top{text-align:left}
+.seg.days{gap:3px}.seg.days button[aria-pressed=true]{background:var(--tint);color:var(--on-tint);box-shadow:none}

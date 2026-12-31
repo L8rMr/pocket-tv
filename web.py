@@ -26,7 +26,7 @@ RULES = {
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "smoking": YESNO, "volume": (10, 100),
     "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "reply_speed": ("patient", "normal", "quick"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "record_minutes": (1, 60), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
-    "web_search": YESNO, "helper": YESNO, "helper_cents": (5, 500), "helper_model": ("claude-haiku-5-5", "claude-sonnet-5-6"), "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
+    "web_search": YESNO, "helper": YESNO, "helper_cents": (5, 500), "helper_model": ("claude-haiku-5-5", "claude-sonnet-5-6"), "brain_model": ("claude-haiku-5-5", "claude-sonnet-5-6"), "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
 LOCK = threading.RLock()
 
@@ -794,7 +794,9 @@ def do(q, me):
             (HOME / "claude-key").unlink(missing_ok=True)
         return
     if what == "helper":
-        return ask("helper", what=str(q.get("what", "list")), task=str(q.get("task", ""))[:2000], id=str(q.get("id", "")), timeout=220)
+        return ask("helper", what=str(q.get("what", "list")), task=str(q.get("task", ""))[:2000], id=str(q.get("id", "")), kind=str(q.get("kind", "pi")), look=bool(q.get("look")), research=bool(q.get("research")), timeout=220)
+    if what in ("tricks", "routines"):
+        return ask(what, timeout=90, **{k: q[k] for k in ("what", "name", "args", "on", "at", "days", "text", "id") if k in q})
     if what == "clear_history":
         (HOME / "history.jsonl").unlink(missing_ok=True)
         return

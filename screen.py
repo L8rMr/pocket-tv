@@ -16,34 +16,98 @@ def font(size):
     return ImageFont.load_default(size)
 
 
-def wake_up():
-    """Puts his sleeping face up while the slow parts load. Returns a function that stops it and hands over the screen."""
-    import configparser, threading
-    from pathlib import Path
-    c = configparser.ConfigParser(interpolation=None)
-    c.read(Path(__file__).resolve().parent / "settings.ini")
-    cfg = c["tv"] if c.has_section("tv") else {}
-    panel = Panel(str(cfg.get("flip_screen", "no")).strip().lower() in ("yes", "on", "true", "1"))
-    stop, seen = threading.Event(), []
+PARTS = (("brain", "Brain"), ("ears", "Ears"), ("net", "Internet"))
 
-    def paint():
-        face = Face(cfg.get("face", "tv"))
-        while not stop.is_set():
-            face.wear(cfg.get("face", "tv"), cfg.get("hat", "none") == "ushanka")
-            face.busy_at = 0.0                  # so he looks asleep
-            panel.show(face.draw("idle"))
-            if not seen:
+
+def loading(done, part, seconds):
+    """What shows while he starts: what's ready, what isn't, and about how far along he is."""
+    img = Image.new("RGB", (W, H), (24, 17, 32))
+    d = ImageDraw.Draw(img)
+    d.text((W // 2, 16), "Waking up", font=font(17), fill=(255, 252, 226), anchor="mm")
+    for i, (key, name) in enumerate(PARTS):
+        y, ok = 42 + i * 19, key in done
+        if ok:
+            d.line((36, y, 40, y + 4, 47, y - 5), fill=(196, 214, 66), width=2)
+        else:
+            for k in range(3):                  # little dots that take turns
+                r = 1.4 + (1.2 if int(seconds * 4) % 3 == k else 0)
+                d.ellipse((36 + k * 6 - r, y - r, 36 + k * 6 + r, y + r), fill=(150, 128, 176))
+        d.text((62, y), name, font=font(14), fill=(255, 252, 226) if ok else (170, 150, 190), anchor="lm")
+    d.rounded_rectangle((14, 104, W - 15, 114), 5, fill=(62, 46, 78))
+    if part > 0.03:
+        d.rounded_rectangle((14, 104, 14 + round((W - 29) * min(1, part)), 114), 5, fill=(196, 214, 66))
+    return img
+
+
+class Waking:
+    """Puts up the loading screen before anything slow happens, and hands over the screen once he can talk."""
+
+    def __init__(self):
+        import configparser, threading
+        from pathlib import Path
+        c = configparser.ConfigParser(interpolation=None)
+        c.read(Path(__file__).resolve().parent / "settings.ini")
+        self.cfg = c["tv"] if c.has_section("tv") else {}
+        self.panel = Panel(str(self.cfg.get("flip_screen", "no")).strip().lower() in ("yes", "on", "true", "1"))
+        self.began, self.parts, self.shown_at, self.over, self.far = time.monotonic(), {}, 0.0, threading.Event(), 0.0
+        try:
+            import speed
+            self.usual = max(4.0, float(speed.read().get("load", 25)))      # how long it took last time
+        except Exception:
+            self.usual = 25.0
+        self.wake = None
+        self.painter = threading.Thread(target=self.paint, daemon=True)
+        self.painter.start()
+        self.listener = threading.Thread(target=self.load_ears, daemon=True)
+        self.listener.start()
+        threading.Thread(target=self.find_internet, daemon=True).start()
+
+    def done(self, key):
+        self.parts.setdefault(key, time.monotonic() - self.began)
+
+    def load_ears(self):
+        """At the same time as Google's library, since the Pi has more than one processor."""
+        if str(self.cfg.get("wake", "yes")).strip().lower() not in ("yes", "on", "true", "1"):
+            return self.done("ears")
+        try:
+            from wake import Wake
+            self.wake = self.cfg.get("wake_level", "normal"), Wake(self.cfg.get("wake_level", "normal"))
+            self.done("ears")
+        except Exception as e:
+            print("The wake phrase didn't load early:", repr(e)[:150], flush=True)
+
+    def find_internet(self):
+        import socket
+        while not self.over.is_set():
+            try:
+                socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=5).close()
+                return self.done("net")
+            except OSError:
+                self.over.wait(1)
+
+    def paint(self):
+        while not self.over.is_set():
+            t = time.monotonic() - self.began
+            # by the clock, but never past what's really finished, and never backward
+            guess = min(t / self.usual, 0.3 + 0.32 * len(self.parts), 0.97)
+            self.far = max(self.far, guess)
+            self.panel.show(loading(self.parts, self.far, t))
+            if not self.shown_at:
                 with open("/proc/uptime") as f:
-                    seen.append(float(f.read().split()[0]))
-            stop.wait(0.3)                      # slowly, because loading needs the processor more
-    t = threading.Thread(target=paint, daemon=True)
-    t.start()
+                    self.shown_at = float(f.read().split()[0])
+            self.over.wait(0.2)
 
-    def done():
-        stop.set()
-        t.join()
-        return panel, seen[0] if seen else 0.0
-    return done
+    def finish(self):
+        """He's ready. Fills the bar, and gives back the screen."""
+        self.over.set()
+        self.painter.join()
+        self.panel.show(loading({k: 1 for k, _ in PARTS} if len(self.parts) == len(PARTS) else self.parts, 1.0 if len(self.parts) == len(PARTS) else self.far, 0))
+        try:
+            import speed
+            speed.write({**speed.read(), "load": round(time.monotonic() - self.began, 1)})
+        except Exception:
+            pass
+        return self.panel, self.shown_at
 
 
 class Panel:
@@ -780,6 +844,15 @@ def card(kind, words):
         for i, c in enumerate(((235, 235, 235), (235, 235, 16), (16, 235, 235), (16, 235, 16), (235, 16, 235), (235, 16, 16), (16, 16, 235))):
             d.rectangle((i * W // 7, 0, (i + 1) * W // 7 - 1, H - 25), fill=c)
         d.text((W // 2, H - 12), "White on the left", font=font(12), fill=(255, 252, 226), anchor="mm")
+        return img
+    if kind == "text":                      # a trick has something to show
+        for size, wide, most in ((30, 8, 2), (22, 11, 3), (15, 17, 6), (12, 22, 8)):
+            lines = wrap(words, wide)
+            if len(lines) <= most and all(d.textlength(x, font=font(size)) <= W - 8 for x in lines):
+                break
+        lines = lines[:most]
+        for i, line in enumerate(lines):
+            d.text((W // 2, H // 2 + (i - (len(lines) - 1) / 2) * size * 1.2), line, font=font(size), fill=(255, 252, 226), anchor="mm")
         return img
     if kind == "ask":                       # words is what he wants to do, and how far the button has been held, from 0 to 1
         what, held = words
