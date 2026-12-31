@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 HOME = Path.home() / ".config/pocket-tv"
 REPO = "L8rMr/pocket-tv"
+NET = Path("/usr/local/sbin/pocket-tv-net")
 FILES = {"/": ("web.html", "text/html; charset=utf-8"), "/web.css": ("web.css", "text/css; charset=utf-8"),
          "/web.js": ("web.js", "text/javascript; charset=utf-8"), "/icon.png": ("web-icon.png", "image/png"),
          "/apple-touch-icon.png": ("web-icon.png", "image/png"), "/apple-touch-icon-precomposed.png": ("web-icon.png", "image/png"),
@@ -25,7 +26,7 @@ RULES = {
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "smoking": YESNO, "volume": (10, 100),
     "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
-    "web_search": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
+    "web_search": YESNO, "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
 NEEDS_RESTART = {"camera_kind", "wake", "wake_level", "camera_rotation", "flip_screen"}
 LOCK = threading.RLock()
@@ -349,13 +350,237 @@ class Night:
             time.sleep(300)
             try:
                 now = datetime.datetime.now()
-                if now.hour == 4 and cls.day != now.date() and settings().get("auto_update") == "yes":
+                if now.hour == 4 and cls.day != now.date() and Net.look()["kind"] != "phone" and settings().get("auto_update") == "yes":
                     cls.day = now.date()
                     if updates(True)["new"]:
                         cls.started = time.time()
                         root("start", "--no-block", "pocket-tv-update")
             except Exception as e:
                 print("Night check:", repr(e)[:150], flush=True)
+
+
+# ---- which network he's on
+def net_root(do, timeout=100, **more):
+    """Asks the one program that may change the Wi-Fi. Passwords go in through a pipe, so they never show up in a list of programs."""
+    if not NET.exists():
+        raise Oops("One step first: type tv-update on the Pi once. After that, this works from here.")
+    try:
+        p = subprocess.run(["sudo", "-n", str(NET)], input=json.dumps({"do": do, **more}), capture_output=True, text=True, timeout=timeout)
+        out = json.loads(p.stdout)
+    except subprocess.TimeoutExpired:
+        raise Oops("The Wi-Fi took too long. Try again.")
+    except (OSError, ValueError):
+        raise Oops("The Pi didn't allow that. Type tv-update on the Pi once, then try again.")
+    if not out.pop("ok"):
+        raise Oops(out.get("error", "That didn't work."))
+    return out
+
+
+class Net:
+    """Keeps him online when you're out: on your phone's hotspot, or with his own small network when there's nothing else."""
+    now, at = {"kind": "none"}, 0.0
+    touched = moved = asked = quiet_until = 0.0     # when someone last used the app, when he last moved, and so on
+    gone = None                                     # since when he's been offline
+    busy, seen, note = False, [], ""
+
+    @classmethod
+    def look(cls, most=5):
+        if time.time() - cls.at > most:
+            cls.now, cls.at = cls.read(), time.time()
+        return cls.now
+
+    @staticmethod
+    def read():
+        out = {"kind": "none"}
+        try:
+            code, text = run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"kind": "unknown"}
+        if code:
+            return {"kind": "unknown"}
+        for line in text.split("\n"):
+            bits = line.split(":", 3)
+            if len(bits) < 4 or not bits[2].startswith("connected") or bits[1] not in ("wifi", "ethernet"):
+                continue
+            kind = "wire" if bits[1] == "ethernet" else {"poopsik-phone": "phone", "poopsik-setup": "setup"}.get(bits[3], "wifi")
+            if kind == "wire" and bits[2] != "connected":
+                continue
+            if out["kind"] in ("none", "setup") or kind == "wire":
+                out = {"kind": kind, "device": bits[0]}
+        if "device" in out:
+            ip = re.search(r"inet ([\d.]+)", run("ip", "-4", "-o", "addr", "show", "dev", out["device"])[1])
+            out["ip"] = ip[1] if ip else ""
+        return out
+
+    @classmethod
+    def password(cls):
+        """For his own network. Made once, and only ever shown on his screen."""
+        old = read_text(HOME / "setup-wifi")
+        if not re.fullmatch(r"[a-z2-9]{8}", old):
+            old = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
+            write_private(HOME / "setup-wifi", old)
+        return old
+
+    @staticmethod
+    def show(kind="", text="", secs=0):
+        """Puts it on his screen, unless he's off."""
+        try:
+            ask("net", kind=kind, text=text, secs=secs, timeout=3)
+        except Oops:
+            pass
+
+    @classmethod
+    def move(cls, job, *a, **k):
+        """Changes networks after the app has had its answer, because the app may lose him on the way."""
+        with LOCK:
+            if cls.busy:
+                raise Oops("He's already switching. Give him a minute.")
+            cls.busy, cls.note = True, ""
+
+        def go():
+            time.sleep(1.5)
+            try:
+                job(*a, **k)
+                cls.note = ""
+            except Oops as e:
+                cls.note = str(e)
+            except Exception as e:
+                print("Wi-Fi:", repr(e)[:200], flush=True)
+                cls.note = "That didn't work. Try again."
+            cls.moved, cls.at, cls.busy, cls.gone = time.time(), 0.0, False, None
+            here = cls.look(0)
+            if cls.note:
+                cls.show("bad", cls.note, 12)
+            elif here["kind"] == "phone":
+                cls.show("phone", here.get("ip", ""), 40)
+            elif here["kind"] == "wifi":
+                cls.show("wifi", here.get("ip", ""), 15)
+        threading.Thread(target=go, daemon=True).start()
+
+    @classmethod
+    def join(cls, id_):
+        if cls.look(0)["kind"] == "setup":          # one radio, so his own network has to go first
+            net_root("setup_off")
+            cls.show()
+            time.sleep(6)
+        for last in (False, True):
+            try:
+                return net_root("up", id=id_)
+            except Oops:
+                if last:
+                    raise
+                time.sleep(5)
+
+    @classmethod
+    def anyone(cls):
+        """Is someone using the app on his own network?"""
+        return time.time() - cls.touched < 300
+
+    @classmethod
+    def nudge(cls):
+        """An iPhone lets go of a device that's quiet for 90 seconds. This is a few hundred bytes."""
+        try:
+            socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=8).close()
+        except OSError:
+            pass
+
+    @classmethod
+    def tick(cls, now):
+        """Called every ten seconds."""
+        if cls.busy or not NET.exists():
+            return
+        here = cls.look(0)
+        kind = here["kind"]
+        if kind != "none":
+            cls.gone = None
+        if kind == "phone":
+            if now - cls.asked >= 30:
+                cls.asked = now
+                cls.nudge()
+            # Back to your own Wi-Fi when it's near, but not while he's talking, or right after you chose the phone
+            if now - cls.moved > 900 and now > cls.quiet_until:
+                cls.quiet_until = now + 300
+                try:
+                    idle = ask("state", timeout=3)
+                    idle = not idle["live"] and idle["mood"] in ("idle", "error")
+                except Oops:
+                    idle = True
+                if idle:
+                    try:
+                        net_root("home", least=45)
+                        cls.at = 0.0
+                    except Oops:
+                        pass
+        elif kind == "none":
+            cls.gone = cls.gone or now
+            if now - cls.gone >= 120 and settings().get("setup_wifi", "yes") == "yes":
+                try:
+                    cls.seen = net_root("scan")["found"] or cls.seen
+                except Oops:
+                    pass
+                if cls.look(0)["kind"] != "none":   # he found one while looking
+                    return
+                try:
+                    net_root("setup_on", name="Poopsik", password=cls.password())
+                    cls.moved, cls.touched = now, 0.0
+                except Oops as e:
+                    print("Wi-Fi:", e, flush=True)
+                    cls.gone = now
+        elif kind == "setup":
+            if now - cls.moved > 150 and not cls.anyone():      # look for a real network again, for 45 seconds
+                net_root("setup_off")
+                cls.show()
+                cls.gone = now - 75
+            else:
+                cls.show("setup", cls.password(), 25)
+
+    @classmethod
+    def watch(cls):
+        while True:
+            time.sleep(10)
+            try:
+                cls.tick(time.time())
+            except Exception as e:
+                print("Wi-Fi check:", repr(e)[:200], flush=True)
+
+
+def networks():
+    """What the app shows. Never a password."""
+    here = Net.look(0)
+    out = {"ready": NET.exists(), "kind": here["kind"], "ip": here.get("ip", ""), "busy": Net.busy, "note": Net.note, "phone": None, "others": []}
+    if out["ready"]:
+        for x in net_root("list", timeout=20)["saved"]:
+            if x["id"] == "poopsik-phone":
+                out["phone"] = x["name"]
+            else:
+                out["others"].append(x)
+    return out
+
+
+def network(q):
+    what = q.get("what")
+    if what in ("phone", "wifi"):
+        name, password = str(q.get("name") or "").strip(), str(q.get("password") or "")
+        id_ = net_root(what, name=name, password=password).get("id", "poopsik-phone")
+        if what == "wifi" and Net.look(0)["kind"] in ("setup", "none") or q.get("now"):
+            Net.move(Net.join, id_)
+            return {"moving": True, **networks()}
+        return networks()
+    if what == "use_phone":
+        Net.move(Net.join, "poopsik-phone")
+        return {"moving": True}
+    if what == "use_home":
+        Net.move(net_root, "home")
+        return {"moving": True}
+    if what == "forget":
+        net_root("forget", id=str(q.get("id")))
+        Net.at = 0.0
+        return networks()
+    if what == "scan":
+        if Net.look(0)["kind"] == "setup":
+            return {"found": Net.seen}
+        return {"found": net_root("scan")["found"]}
+    raise Oops("I don't know how to do that.")
 
 
 # ---- how the Pi is doing
@@ -394,7 +619,7 @@ def state():
         except Oops:
             him = {"mood": "starting"}
     return {"on": on, "him": him, "settings": s, "used": today.get("n", 0) if today.get("day") == str(datetime.date.today()) else 0, "pi": pi(),
-            "key": (HOME / "key").exists(), "now": time.time()}
+            "key": (HOME / "key").exists(), "net": Net.look()["kind"], "now": time.time()}
 
 
 def alarms():
@@ -425,7 +650,7 @@ def checkup():
         link.fetch("https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta", limit=100)
         add("The internet", True)
     except Exception:
-        add("The internet", False, "Check the Wi-Fi.")
+        add("The internet", False, "Check the Wi-Fi or your phone's hotspot.")
     key = read_text(HOME / "key")
     if key:
         try:
@@ -490,6 +715,8 @@ def do(q, me):
     if what == "connect":
         with LOCK:
             return connect(q)
+    if what == "network":
+        return network(q)
     if what == "check_updates":
         return updates(True)
     if what == "update":
@@ -537,6 +764,8 @@ def look(path, me):
                 "phones": [{k: p[k] for k in ("id", "phone", "since", "seen")} | {"me": p["id"] == me["id"]} for p in pairs()]}
     if path == "/api/alarms":
         return {"alarms": alarms()}
+    if path == "/api/networks":
+        return networks()
     if path == "/api/history":
         return {"chats": history()}
     if path == "/api/update":
@@ -591,6 +820,7 @@ class Page(BaseHTTPRequestHandler):
         return me
 
     def do_GET(self):
+        Net.touched = time.time()
         try:
             path = urllib.parse.urlsplit(self.path).path
             if not self.good_host():
@@ -629,6 +859,7 @@ class Page(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self):
+        Net.touched = time.time()
         try:
             size = int(self.headers.get("Content-Length") or 0)
             if not 0 <= size <= 200_000:
@@ -686,6 +917,7 @@ def main():
     else:
         sys.exit(1)
     threading.Thread(target=Night.watch, daemon=True).start()
+    threading.Thread(target=Net.watch, daemon=True).start()
     print(f"Open http://{socket.gethostname()}.local" + ("" if port == 80 else f":{port}"), flush=True)
     server.serve_forever()
 

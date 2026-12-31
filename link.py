@@ -251,6 +251,10 @@ class Link:
         if do == "code":
             self.card = ("code", str(q["code"]), time.time() + 300) if q.get("code") else None
             return
+        if do == "net":                 # which network he's on, or how to reach him without one
+            if not self.card or self.card[0] != "code" or self.card[2] < time.time():
+                self.card = ("net-" + q["kind"], str(q.get("text", ""))[:80], time.time() + float(q["secs"])) if q.get("kind") else None
+            return
         if do == "bars":
             self.card = ("bars", "", time.time() + 5)
             return

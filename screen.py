@@ -736,6 +736,35 @@ def card(kind, words):
             d.rectangle((i * W // 7, 0, (i + 1) * W // 7 - 1, H - 25), fill=c)
         d.text((W // 2, H - 12), "White on the left", font=font(12), fill=(255, 252, 226), anchor="mm")
         return img
+    if kind.startswith("net-"):
+        def line(y, text, size, color=(255, 252, 226)):
+            f = font(size)
+            while d.textlength(text, font=f) > W - 8 and size > 9:
+                size -= 1
+                f = font(size)
+            d.text((W // 2, y), text, font=f, fill=color, anchor="mm")
+        green, soft = (196, 214, 66), (170, 150, 190)
+        if kind == "net-setup":
+            line(13, "No Wi-Fi. On your phone, join", 12, green)
+            line(34, "Poopsik", 20)
+            line(56, "Password", 12, soft)
+            line(74, words, 20)
+            line(98, "Then in your browser, open", 12, soft)
+            line(114, "http://10.42.0.1", 15)
+        elif kind == "net-bad":
+            line(28, "That didn't work", 13, green)
+            bits, rows = words.split(), [""]
+            for b in bits:
+                if d.textlength(rows[-1] + " " + b, font=font(12)) > W - 12:
+                    rows.append("")
+                rows[-1] = (rows[-1] + " " + b).strip()
+            for i, r in enumerate(rows[:4]):
+                line(54 + i * 17, r, 12)
+        else:
+            line(30, "On your phone's hotspot" if kind == "net-phone" else "Back on Wi-Fi", 14, green)
+            line(62, "The app is at", 12, soft)
+            line(84, "http://" + words if words else "http://pockettv.local", 15)
+        return img
     d.text((W // 2, 24), "New phone? Type", font=font(13), fill=(196, 214, 66), anchor="mm")
     d.text((W // 2, 64), words[:3] + " " + words[3:], font=font(32), fill=(255, 252, 226), anchor="mm")
     d.text((W // 2, 104), "Not you? Ignore it", font=font(12), fill=(170, 150, 190), anchor="mm")

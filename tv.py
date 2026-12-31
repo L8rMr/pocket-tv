@@ -698,7 +698,7 @@ class TV:
         if "models" in changes:
             self.model = None
             self.silent.clear()
-        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "listen_seconds", "live_minutes", "daily_limit"}:
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "listen_seconds", "live_minutes", "daily_limit"}:
             await self.refresh()
 
     # ---- things it can do to itself when you ask

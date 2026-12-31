@@ -26,7 +26,7 @@ async function api(path, body) {
   let r;
   try {
     r = await fetch("/api/" + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Poopsik": "1" }, body: JSON.stringify(body) });
-  } catch { throw new Error("Can't reach the Pi. Is it plugged in, and are you on the same Wi-Fi?"); }
+  } catch { throw new Error("Can't reach the Pi. Is it plugged in, and are you on the same Wi-Fi or hotspot?"); }
   const out = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "pair") { join(); throw new Error(out.error); }
   if (!r.ok) throw new Error(out.error || "That didn't work.");
@@ -220,6 +220,7 @@ const PAGES = {
       list.replaceChildren(...(chats.length ? chats.map(c => h(".chat", {}, h("p.soft", {}, ago(c.at)), c.you && h("p", {}, h("strong", {}, "You: "), c.you), h("p", {}, h("strong", {}, names + ": "), c.him))) : [h("p.soft", {}, "No chats saved yet.")]));
     };
     return [
+      phonePanel(),
       panel("Listening", toggle("wake", `Wake up to “Hey Poopsik”`, "He listens for this on the Pi itself. Nothing goes to Google until he hears it."),
         choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Pick Hard if he wakes up by mistake."),
         choose("interrupt", "Cut him off by", [["voice", "Talking"], ["name", "His name"], ["no", "Button only"]], "If he keeps stopping for no reason, pick His name."),
@@ -295,10 +296,40 @@ const PAGES = {
     ];
   }
 };
+// Your phone's hotspot, and other networks he knows. It loads after the page, so a slow Pi doesn't hold up the rest
+function phonePanel() {
+  const box = h("", {}, h("p.soft", {}, "Looking…")), found = h("ul.list");
+  const where = n => n.busy ? "Switching. This can take a minute." : ({ phone: "He's on your phone's hotspot now, and using its data.", wifi: "He's on Wi-Fi now.", wire: "He's plugged into your network.", setup: "He's on his own setup network, with no internet.", none: "He isn't on any network.", unknown: "" })[n.kind] || "";
+  const net = more => tell("network", more);
+  const moving = o => { toast(o.moving ? "Switching. Look at his screen: it shows how it went, and where to find the app." : "Saved"); if (o.moving) box.replaceChildren(h("p", {}, "He's switching. If this page stops working, use the address on his screen.")); else if (o.kind) show(o); };
+  const form = (what, title, nameNote, go) => {
+    const f = h("form", { onsubmit: press(async (e, f) => { const o = await net({ what, name: val(f, "name"), password: f.elements.password.value }); f.reset(); moving(o); }) },
+      field(title, { name: "name", maxLength: 32, autocapitalize: "none", autocorrect: "off", spellcheck: false }, nameNote), field("Password", { name: "password", type: "password", maxLength: 63, autocomplete: "off" }), h("button.btn", { type: "submit" }, go));
+    return f;
+  };
+  function show(n) {
+    if (!n.ready) return box.replaceChildren(h("p", {}, "One step first. On the Pi, type ", h("strong", {}, "tv-update"), ", and enter your Pi password. Then come back here."));
+    const phone = form("phone", "Hotspot name", "Exactly as it is in Settings, General, About, Name.", "Save my phone"), other = form("wifi", "Network name", null, "Save this network");
+    const steps = h("details", { open: !n.phone }, h("summary", {}, n.phone ? "Change it" : "Add my phone"),
+      h("ol.steps", {}, h("li", {}, "On your iPhone, open Settings, then Personal Hotspot. On some, it's under Cellular."), h("li", {}, "Turn on Allow Others to Join and Maximize Compatibility."), h("li", {}, "Type its name here, and the password from that same screen.")), phone);
+    box.replaceChildren(...[h("p#where", {}, where(n)), n.note && h("p.warn", {}, "Last try: " + n.note),
+      n.phone && h("ul.list", {}, h("li", {}, h("", {}, h("strong", {}, n.phone), h("p.soft", {}, "He uses it when your Wi-Fi isn't around.")), h("button.x", { type: "button", onclick: press(async () => show(await net({ what: "forget", id: "poopsik-phone" })), "Removed") }, "Remove"))),
+      n.phone && h(".row", { style: "margin:14px 0" }, n.kind === "phone" ? btn("Go back to Wi-Fi", press(async () => moving(await net({ what: "use_home" }))), ".quiet") : btn("Switch to my phone now", press(async () => { if (confirm("Is the Personal Hotspot screen open on your phone? Keep it open until he connects.")) moving(await net({ what: "use_phone" })); }), "")),
+      steps,
+      h("details", {}, h("summary", {}, "Other Wi-Fi networks"), n.others.length ? h("ul.list", {}, n.others.map(o => h("li", {}, h("strong", {}, o.name), o.mine && h("button.x", { type: "button", onclick: press(async () => show(await net({ what: "forget", id: o.id })), "Removed") }, "Remove")))) : "",
+        h("p.soft", {}, "For a friend's house, or a new router."), btn("Look for networks", press(async () => {
+          const o = await net({ what: "scan" });
+          found.replaceChildren(...(o.found.length ? o.found.filter(x => x.name !== n.phone).map(x => h("li", {}, h("", {}, h("strong", {}, x.name), h("p.soft", {}, x.locked ? `Signal ${x.signal}%` : "No password, so he can't use it")), x.locked && btn("Pick", () => { other.elements.name.value = x.name; other.elements.password.focus(); }, ".quiet.small"))) : [h("p.soft", {}, "Nothing nearby.")]));
+        }), ".quiet", { style: "margin-top:10px" }), found, other),
+      toggle("setup_wifi", "Make his own network when he's lost", "If he finds nothing for 2 minutes, his screen shows a network to join, so you can add one from your phone. He can't chat until he's back online.")].filter(Boolean));
+  }
+  api("networks").then(show, e => box.replaceChildren(h("p.soft", {}, e.message)));
+  return panel("Away from home", box);
+}
 function pi() {
   const p = S.pi, out = [];
   if (p.temp != null) out.push(`${Math.round(p.temp * 9 / 5 + 32)}°F inside`);
-  if (p.wifi != null) out.push(`Wi-Fi ${p.wifi}%`);
+  if (p.wifi != null && S.net !== "setup") out.push(`${S.net === "phone" ? "Your hotspot" : "Wi-Fi"} ${p.wifi}%`);
   if (p.disk_free != null) out.push(`${p.disk_free} GB free`);
   if (p.up != null) out.push(p.up > 86400 ? `up ${Math.floor(p.up / 86400)} days` : `up ${Math.max(1, Math.round(p.up / 3600))} h`);
   if (p.power && p.power !== "good") out.push("weak power supply");

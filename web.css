@@ -114,3 +114,7 @@ nav button[aria-current=page]{background:var(--room);color:var(--ink)}
  #toast{bottom:32px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.steps{margin:4px 0 16px;padding-left:22px;display:grid;gap:8px}
+.warn{margin-top:8px;font-weight:600}
+#where{margin-bottom:6px}
+details form{margin:10px 0 14px}

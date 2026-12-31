@@ -36,13 +36,16 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
   cat > "$TMP/rule" <<RULE
-$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update
+$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update, /usr/local/sbin/pocket-tv-net ""
 RULE
-  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/rule" | sha256sum)"
-  if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ]; then return; fi
+  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/rule" "$TMP/new/nethelper.py" | sha256sum)"
+  if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ] && [ -x /usr/local/sbin/pocket-tv-net ]; then return; fi
   if [ "$AUTO" = 1 ]; then news "This update needs you to type tv-update on the Pi once."; say "Run tv-update by hand once."; exit 1; fi
-  say "Letting it update, restart, and turn off by voice, and adding the web app. This may ask for your Pi password."
+  say "Letting it update, restart, and turn off by voice, and adding the web app and the Wi-Fi switcher. This may ask for your Pi password."
   sudo visudo -cqf "$TMP/rule"
+  sudo install -m 755 -o root -g root "$TMP/new/nethelper.py" /usr/local/sbin/pocket-tv-net
+  # His own setup network hands out addresses with this. Without it, everything else still works
+  if [ ! -x /usr/sbin/dnsmasq ]; then sudo apt-get install -y -qq dnsmasq-base >/dev/null || say "Couldn't add dnsmasq-base, so he can't make his own network yet."; fi
   sudo install -m 440 -o root -g root "$TMP/rule" /etc/sudoers.d/pocket-tv
   sudo install -m 644 -o root -g root "$TMP/unit" /etc/systemd/system/pocket-tv-update.service
   sudo install -m 644 -o root -g root "$TMP/webunit" /etc/systemd/system/pocket-tv-web.service

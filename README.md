@@ -52,3 +52,14 @@ listening to you, when the screen says REC or LIVE.
 Just start talking, and he stops. He takes his own voice out of what the mic hears (`overlap.py`), pauses for half a second if he thinks someone
 else is talking, and carries on if it was only him. If he keeps stopping for no reason, set `interrupt = name`, and say "Hey Poopsik" to cut him off.
 A tap on the button works too: one tap hushes him, and another ends the chat.
+
+## Away from home
+
+In the app, open Settings, then Away from home, and add your phone's hotspot. On an iPhone, turn on Allow Others to Join and Maximize Compatibility
+first, because a Pi 3 only has 2.4 GHz Wi-Fi. He picks your own Wi-Fi when it's near, and your phone when it isn't. An iPhone can hide its hotspot until you
+open the Personal Hotspot screen. While he's on it, he sends a tiny signal every 30 seconds, since iPhones drop quiet devices.
+
+If he finds nothing for two minutes, his screen shows his own network and its password. Join it, open http://10.42.0.1, and add a network.
+Set `setup_wifi = no` if you don't want that.
+
+`nethelper.py` is the only part that can change the Wi-Fi. tv-update installs it for root, and it never shows a password.
