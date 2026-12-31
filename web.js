@@ -62,7 +62,7 @@ async function save(changes, quiet) {
   Object.assign(S.settings, changes);
   try {
     const out = await tell("set", { changes });
-    if (out.restarting) toast(`Saved. ${names} is restarting, which takes about a minute.`); else if (!quiet) toast("Saved");
+    if (out.error) toast(out.error); else if (!quiet) toast("Saved");
   } catch (e) { S.settings = old; toast(e.message); draw(); }
 }
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -154,7 +154,7 @@ function join() {
 
 // ---- his live screen, and what he's doing
 const MOODS = {
-  idle: () => ["Ready", S.settings.wake === "yes" ? "Say “Hey Poopsik,” or press his button." : "Press his button to talk."],
+  idle: () => ["Ready", { on: "Say “Hey Poopsik,” or press his button.", loading: "Press his button. The wake phrase is still loading.", broken: "The wake phrase isn't working, so press his button.", deaf: "He can't hear his mic right now." }[S.him.wake] || "Press his button to talk. The wake phrase is off."],
   live: () => ["Listening", "His mic and camera are on."], listen: () => ["Listening", "Let go of the button when you're done."], think: () => ["Thinking", ""], talk: () => ["Talking", ""],
   error: () => ["Something's wrong", S.him.text || ""], starting: () => ["Starting", "This takes about a minute."], off: () => ["Off", "The Pi is still on."]
 };
@@ -189,6 +189,7 @@ function patch() {
   const list = JSON.stringify(S.him.alarms || []), el = $("#alarms");
   if (el && el.dataset.was !== list) drawAlarms(el, list);
   const used = $("#used .v"); if (used) used.textContent = `${S.used} of ${S.settings.daily_limit}`;
+  const ws = $("#wakestate"); if (ws) { const w = S.on ? S.him.wake || "loading" : "off", t = { on: "Listening now", loading: "Loading", broken: "Not working. See the log in Health and tests.", deaf: "Can't hear the mic" }[w] || "Off"; if (ws.dataset.was !== t) { ws.dataset.was = t; ws.replaceChildren(row("Status", { end: h("span." + (w === "on" ? "ok" : w === "broken" || w === "deaf" ? "no" : "soft"), {}, t) }), ...(w === "on" ? [row("What his mic hears", { note: "Talk near him, and this should jump", end: h("span.soft.num#level") })] : [])); } const lv = $("#level"); if (lv) lv.textContent = `${S.him.mic ?? 0} of 100`; }
   const me = $("#mestate"); if (me) me.textContent = a;
   if (route === "recordings" && patch.rec !== JSON.stringify([rec.on, rec.making])) { if (patch.rec) loadClips(); patch.rec = JSON.stringify([rec.on, rec.making]); }
 }
@@ -303,13 +304,13 @@ const PAGES = {
     return [h(".page", {}, group(null, null, faces), group(null, null, toggle("smoking", "Carpet smokes", "When this is off, or during the no-swearing hours, he has a lollipop."), toggle("captions", "Show his words on the screen"), range("nap_minutes", "Falls asleep after", 1, 30, 1, v => plural(v, "minute"))))];
   }],
   listening: ["Listening", "mic", "red", () => [h(".page", {},
-    group("Wake phrase", "He listens for this on the Pi itself. Nothing goes to Google until he hears it. Changing these restarts him.", toggle("wake", "Wake to “Hey Poopsik”"), choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Choose Hard if he wakes by mistake.")),
+    group("Wake phrase", "He listens for this on the Pi itself. Nothing goes to Google until he hears it.", h("#wakestate"), toggle("wake", "Wake to “Hey Poopsik”"), choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Choose Hard if he wakes by mistake.")),
     group("Conversation", null, choose("reply_speed", "How soon he answers", [["patient", "Patient"], ["normal", "Normal"], ["quick", "Quick"]], "Quick can cut you off if you pause. It takes effect in the next chat."),
       choose("interrupt", "How you interrupt him", [["voice", "Talking"], ["name", "His name"], ["no", "Button only"]], "If he stops for no reason, choose His name."),
       range("listen_seconds", "Keeps listening after he answers", 2, 15, 1, v => plural(v, "second")), range("live_minutes", "Stays on after a button tap", 1, 60, 1, v => plural(v, "minute"), "Only counts quiet time.")))]],
   camera: ["Camera and display", "display", "gray", () => [h(".page", {},
     group("Viewfinder", null, range("viewfinder_minutes", "Closes by itself after", 1, 30, 1, v => plural(v, "minute")), toggle("mirror", "Mirror the picture", "Turn this off to read writing in it.")),
-    group("Hardware", "Changing these restarts him, which takes about a minute.", select("camera_kind", "Camera type", [["night", "Night vision"], ["normal", "Normal"]]), select("camera_rotation", "Rotate camera", [["0", "None"], ["90", "90°"], ["180", "180°"], ["270", "270°"]]), toggle("flip_screen", "Screen is upside down")))]],
+    group("Hardware", null, select("camera_kind", "Camera type", [["night", "Night vision"], ["normal", "Normal"]], "A camera that sees in the dark looks purple on Normal"), select("camera_rotation", "Rotate camera", [["0", "None"], ["90", "90°"], ["180", "180°"], ["270", "270°"]]), toggle("flip_screen", "Screen is upside down")))]],
 
   connections: ["Connections", "link", "teal", connectionsPage],
   history: ["Chat history", "chat", "green", () => {

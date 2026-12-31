@@ -72,6 +72,9 @@ class Panel:
             self.cmd(cmd, data)
             time.sleep(wait)
 
+    def turn(self, flip):
+        self.cmd(0x36, (0xA0 if flip else 0x60,))
+
     def cmd(self, c, data=()):
         self.dc.off()
         self.spi.writebytes([c])

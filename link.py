@@ -218,7 +218,8 @@ class Link:
     async def command(self, q):
         tv, do = self.tv, q.get("do")
         if do == "state":
-            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view), "rec": tv.tape.state(),
+            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view), "rec": tv.tape.state(), "mic": round(tv.mic_level * 100),
+                    "wake": "deaf" if tv.wake_state == "on" and not tv.is_busy() and time.time() - tv.heard_mic > 8 else tv.wake_state,
                     "alarms": self.alarms}
         if do == "screen":
             img, out = getattr(tv, "frame", None), io.BytesIO()

@@ -201,7 +201,7 @@ class Ears:
     """Keeps reading the mic in the background, so no words are lost while something else is starting."""
 
     def __init__(self, mic):
-        self.mic, self.q = mic, asyncio.Queue()
+        self.mic, self.q, self.task = mic, asyncio.Queue(), None
 
     async def open(self):
         await self.mic.open()
@@ -226,9 +226,10 @@ class Ears:
         return x
 
     async def close(self):
-        self.task.cancel()
-        await asyncio.gather(self.task, return_exceptions=True)
-        await self.mic.close()
+        if self.task:                       # it's missing if the mic never opened
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            await self.mic.close()
 
 
 def voice_rate(cfg):
@@ -330,6 +331,22 @@ class Camera:
             self.cam.start()
             self.on = True
 
+    def change(self, how, go_on=False):
+        with self.taking, self.loading:
+            was, self.how = self.how, how
+            if not self.cam:
+                return
+            self.rotation = how[0]
+            if how[1] == was[1]:
+                return
+            if self.on:
+                self.cam.stop()
+            self.cam.close()                # the colors can only be chosen when it opens
+            self.cam, self.on = None, False
+        self.load()
+        if go_on:
+            self.start()
+
     def take(self):
         with self.taking:
             if not self.on:
@@ -405,6 +422,7 @@ class TV:
         self.after = self.old_voice = None
         self.over, self.wake, self.misses, self.skip_since = Overlap(), None, 0, 0.0      # for talking over him
         self.eyes, self.eye_lock = set(), asyncio.Lock()    # who needs the camera right now
+        self.wake_lock = asyncio.Lock()
         self.tape = Recorder(self)
         Ears.tap = self.tape.hear
         self.view, self.view_until, self.view_task, self.view_ready = None, 0.0, None, asyncio.Event()
@@ -809,11 +827,24 @@ class TV:
             self.save(k, v)
         if "volume" in changes:
             await asyncio.to_thread(set_volume, self.cfg.getint("volume"))
+        if {"wake", "wake_level"} & set(changes):
+            self.wake_job = asyncio.create_task(self.set_wake())
+        if {"camera_kind", "camera_rotation"} & set(changes):
+            await self.new_camera()
         if "models" in changes:
             self.model = None
             self.silent.clear()
-        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "record_minutes", "listen_seconds", "live_minutes", "daily_limit"}:
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "record_minutes", "listen_seconds", "live_minutes", "daily_limit",
+                           "wake", "wake_level", "camera_kind", "camera_rotation", "flip_screen", "reply_speed", "longest_pause"}:
             await self.refresh()
+
+    async def new_camera(self):
+        """Other colors, or the picture turned around. It takes a few seconds, and nothing has to restart."""
+        if self.tape.on:
+            raise RuntimeError("Saved, but he's recording. It changes the next time he starts.")
+        how = self.cfg.getint("camera_rotation"), self.cfg.get("camera_kind", "night")
+        async with self.eye_lock:
+            await asyncio.to_thread(self.camera.change, how, bool(self.eyes))
 
     # ---- things it can do to itself when you ask
     def save(self, name, value):
@@ -1291,6 +1322,34 @@ class TV:
                 pass
 
     # ---- waiting for its name, all on the Pi
+    waiting, wake_state, heard_mic, mic_level = None, "off", 0.0, 0.0
+
+    async def set_wake(self):
+        """Turns the wake phrase on or off, or loads it again after you change how easily he wakes."""
+        async with self.wake_lock:
+            if self.waiting:
+                self.waiting.cancel()
+                await asyncio.gather(self.waiting, return_exceptions=True)
+                self.waiting = None
+            self.wake, self.wake_state = None, "off"
+            if not self.cfg.getboolean("wake", True):
+                return
+            self.wake_state = "loading"
+            for last in (False, True):
+                try:
+                    from wake import Wake
+                    wake = await asyncio.to_thread(Wake, self.cfg.get("wake_level", "normal"))
+                    break
+                except Exception as e:
+                    say_log("The wake phrase didn't load, so only the button works." if last else "The wake phrase didn't load. Trying again.", repr(e)[:200])
+                    if last:
+                        self.wake_state = "broken"
+                        return
+                    await asyncio.sleep(1)
+            self.heard_mic = time.time()
+            self.waiting, self.wake_state = asyncio.create_task(self.wait_for_name(wake)), "on"
+            say_log('Listening for "Hey Poopsik".')
+
     async def wait_for_name(self, wake):
         """Runs forever. Lets go of the mic whenever a question or a chat needs it."""
         self.wake = wake                    # so his name also works while he's talking
@@ -1299,6 +1358,7 @@ class TV:
                     or getattr(self, "playing_out", None) or (self.live_task and not self.live_task.done())
                     or (self.task and not self.task.done()))
             if busy:
+                self.heard_mic = time.time()
                 await asyncio.sleep(0.1)
                 continue
             self.mic_free.clear()
@@ -1309,7 +1369,14 @@ class TV:
                 before = collections.deque(maxlen=20)
                 while not self.want_mic:
                     pcm = await ears.read()
+                    self.heard_mic = time.time()
                     before.append(loudness(pcm))
+                    self.mic_level = max(list(before)[-15:])
+                    if ears.q.qsize() > 20:             # two seconds behind, so catch up
+                        say_log("   The Pi is too busy to keep up with the mic, so I skipped 2 seconds.")
+                        while not ears.q.empty():
+                            pcm = await ears.read()
+                        wake.fresh()
                     if not await asyncio.to_thread(wake.heard, pcm):
                         continue
                     line = asyncio.create_task(self.dial())
@@ -1412,7 +1479,7 @@ class TV:
 
 
 def paint(tv, panel, stop):
-    face, mood, moved = Face(tv.cfg.get("face", "tv")), None, 0.0
+    face, mood, moved, flipped = Face(tv.cfg.get("face", "tv")), None, 0.0, tv.cfg.getboolean("flip_screen", False)
     while not stop.is_set():
         t = time.time()
         if tv.mood != mood:
@@ -1429,6 +1496,9 @@ def paint(tv, panel, stop):
             tv.frame = face.draw(tv.mood, tv.level_now(), tv.text, live=tv.live or bool(tv.link and tv.link.peek))
         if tv.tape.on:
             tv.frame = rec_light(tv.frame, time.time() - tv.tape.since)
+        if flipped != tv.cfg.getboolean("flip_screen", False):
+            flipped = not flipped
+            panel.turn(flipped)
         panel.show(tv.frame)
         took = time.time() - t
         # smooth while something is happening, and easy on the Pi the rest of the time
@@ -1460,11 +1530,7 @@ async def main():
         sys.exit("No Google key yet. Run:  bash ~/pocket-tv/setup.sh")
     tv = TV(cfg, KEY_FILE.read_text().strip(), Camera(cfg.getint("camera_rotation"), cfg.get("camera_kind", "night")))
     tv.settings_file = HERE / "settings.ini"
-    eyes = asyncio.create_task(asyncio.to_thread(tv.camera.load))
-    ears = None
-    if cfg.getboolean("wake", True):
-        from wake import Wake
-        ears = asyncio.create_task(asyncio.to_thread(Wake, cfg.get("wake_level", "normal")))
+    ears = asyncio.create_task(tv.set_wake())
     try:
         set_volume(cfg.getint("volume", 100))
     except Exception as e:
@@ -1482,13 +1548,9 @@ async def main():
         say_log("The web app can't reach him:", repr(e)[:120])
     button = Button(17, pull_up=True)
     poll = asyncio.create_task(watch_button(lambda: button.is_pressed, tv))
-    waiting = None
-    if ears:
-        try:
-            waiting = asyncio.create_task(tv.wait_for_name(await ears))
-            say_log('Listening for "Hey Poopsik".')
-        except Exception as e:
-            say_log("The wake phrase isn't set up, so only the button works.", repr(e)[:200])
+    await ears
+    # The camera comes after the wake phrase, since loading both at once can trip them up, and hearing you matters more
+    eyes = asyncio.create_task(asyncio.to_thread(tv.camera.load))
     print("Ready. Hold the button and ask, or tap it once to stay on.", flush=True)
     ready_at = speed.since_power()
     say_log(f"His face was up {face_at:.0f} seconds after the power came on, and he was ready at {ready_at:.0f}.")
@@ -1515,9 +1577,9 @@ async def main():
         await tv.tape.stop()
         if hasattr(tv.tape, "job"):
             await asyncio.wait({tv.tape.job}, timeout=20)
-        if waiting:
-            waiting.cancel()
-            await asyncio.gather(waiting, return_exceptions=True)
+        if tv.waiting:
+            tv.waiting.cancel()
+            await asyncio.gather(tv.waiting, return_exceptions=True)
         stop.set()
         painter.join()
 

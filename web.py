@@ -28,7 +28,6 @@ RULES = {
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "record_minutes": (1, 60), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
     "web_search": YESNO, "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
-NEEDS_RESTART = {"camera_kind", "wake", "wake_level", "camera_rotation", "flip_screen"}
 LOCK = threading.RLock()
 
 
@@ -185,9 +184,6 @@ def change(changes):
             new = path.with_suffix(".new")
             new.write_text(text)
             new.replace(path)
-    if NEEDS_RESTART & set(changes) and active("pocket-tv"):
-        root("restart", "pocket-tv")
-        return {"restarting": True}
 
 
 # ---- connectors. Secrets go in, but never come back out to the browser
@@ -657,8 +653,11 @@ def checkup():
     on = active("pocket-tv")
     add("He's running", on, "" if on else "Turn him on.")
     try:
-        ask("state", timeout=3)
+        wake = ask("state", timeout=3).get("wake")
         add("The app can reach him", True)
+        if settings().get("wake", "yes") == "yes":
+            add("Wake phrase", wake == "on", {"loading": "Still loading. Try again in a minute.", "deaf": "He can't hear his mic. Restart him, then check that the mic board is pressed down.",
+                                              "broken": "It didn't load. The log says why."}.get(wake, ""))
     except Oops:
         add("The app can reach him", False, "If he just started, give him a minute.")
     cards = run("arecord", "-l")[1]
