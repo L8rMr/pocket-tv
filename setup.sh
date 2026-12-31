@@ -50,7 +50,7 @@ echo "== 4 of 5: Making it start by itself when the Pi turns on."
 sudo tee /etc/systemd/system/pocket-tv.service >/dev/null <<UNIT
 [Unit]
 Description=Pocket TV
-After=sound.target network.target
+After=sound.target
 [Service]
 User=$USER
 WorkingDirectory=$APP

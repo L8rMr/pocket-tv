@@ -8,6 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import speed
 HOME = Path.home() / ".config/pocket-tv"
 REPO = "L8rMr/pocket-tv"
 NET = Path("/usr/local/sbin/pocket-tv-net")
@@ -24,7 +25,7 @@ YESNO, CLOCK = ("yes", "no"), re.compile(r"$|([01]\d|2[0-3]):[0-5]\d")
 RULES = {
     "name": re.compile(r"[^\W_][\w '\-]{0,23}"), "voice": tuple(VOICES), "depth": (0, 30), "accent": ("none", "russian", "british", "french", "italian"),
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "smoking": YESNO, "volume": (10, 100),
-    "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
+    "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "reply_speed": ("patient", "normal", "quick"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
     "web_search": YESNO, "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
@@ -618,7 +619,7 @@ def state():
             him = ask("state", timeout=3)
         except Oops:
             him = {"mood": "starting"}
-    return {"on": on, "him": him, "settings": s, "used": today.get("n", 0) if today.get("day") == str(datetime.date.today()) else 0, "pi": pi(),
+    return {"on": on, "him": him, "settings": s, "used": today.get("n", 0) if today.get("day") == str(datetime.date.today()) else 0, "pi": pi(), "speed": speed.shown(),
             "key": (HOME / "key").exists(), "net": Net.look()["kind"], "now": time.time()}
 
 

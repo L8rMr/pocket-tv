@@ -1,7 +1,15 @@
 """Pocket TV. Hold the button, ask, and let go. Or tap it once to stay on, and tap again to stop.
 Or say "Hey Poopsik" and just talk."""
-import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, signal, subprocess, sys, threading, time, wave
+import sys
+if __name__ == "__main__" and len(sys.argv) == 1:
+    # Google's library takes a Pi 3 many seconds to load, so his face goes up before it
+    from screen import wake_up
+    WAKING = wake_up()
+else:
+    WAKING = None
+import argparse, array, asyncio, collections, configparser, datetime, io, json, math, re, signal, subprocess, threading, time, wave
 from pathlib import Path
+import speed
 from google import genai
 from google.genai import types
 from link import Link
@@ -22,6 +30,8 @@ HANG_UP = 120          # seconds of quiet before it disconnects
 FRAME_EVERY = 1.0      # seconds between pictures. Google takes one a second at most
 FRAME_AGE = 1.1        # Gemini can miss a picture sent right before the question ends
 NO_ANSWER = 20         # seconds to wait for Gemini to start talking
+# How much quiet means you're done, in thousandths of a second. Google suggests 500 to 800
+QUIET = {"patient": 800, "normal": 500, "quick": 350}
 
 PERSONALITY = """You are {name} (say it "poop-seek" if the name is Poopsik), a cheerful companion who lives inside a tiny 1980s television that a
 person carries around. While they talk, you hear them and get about one picture a second from your camera of what
@@ -257,6 +267,17 @@ class Camera:
     """The camera is only on while something needs it: a question, a chat, or the viewfinder."""
 
     def __init__(self, rotation, kind="night"):
+        self.how = rotation, kind
+        self.cam, self.on, self.loading = None, False, threading.Lock()
+        self.taking = threading.Lock()      # so it's never switched off halfway through a picture
+
+    def load(self):
+        """The slow part, so it happens in the background while he wakes up."""
+        with self.loading:
+            if not self.cam:
+                self.set_up(*self.how)
+
+    def set_up(self, rotation, kind):
         from picamera2 import Picamera2
         colors = None
         if kind == "night":                 # no infrared filter, so the usual colors come out wrong
@@ -264,12 +285,12 @@ class Camera:
                 colors = Picamera2.load_tuning_file("ov5647_noir.json")
             except Exception as e:
                 say_log("Couldn't load the night camera's colors:", repr(e)[:100])
-        self.rotation, self.cam = rotation, Picamera2(tuning=colors)
-        self.cam.configure(self.cam.create_still_configuration(main={"size": (1296, 972)}, buffer_count=2))
-        self.on = False
-        self.taking = threading.Lock()      # so it's never switched off halfway through a picture
+        cam = Picamera2(tuning=colors)
+        cam.configure(cam.create_still_configuration(main={"size": (1296, 972)}, buffer_count=2))
+        self.rotation, self.cam = rotation, cam
 
     def start(self):
+        self.load()
         if not self.on:
             self.cam.start()
             self.on = True
@@ -392,14 +413,13 @@ class TV:
         self.count_file.write_text(json.dumps({"day": today, "n": n + 1}))
 
     # ---- the line to Gemini
-    async def connect(self, live=False):
-        if self.session:
-            return
+    def line_setup(self, live=False):
+        """Everything Google needs to know at the start of a chat."""
         accent = self.cfg.get("accent", "none").strip().lower()
         lock = None if self.no_lock or not self.cfg.getboolean("accent_lock", True) else ACCENT_LANGUAGE.get(accent)
         self.spiced = attitude(self.cfg)
         search = self.cfg.getboolean("web_search", False) and not self.no_search
-        config = types.LiveConnectConfig(
+        return lock, search, types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=(PERSONALITY.format(name=self.cfg["name"]) + "\n\n"
                                 + ACCENTS.get(accent, "") + "\n\n"
@@ -415,7 +435,33 @@ class TV:
                 turn_coverage=types.TurnCoverage.TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO,
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
-                    silence_duration_ms=700) if live else types.AutomaticActivityDetection(disabled=True)))
+                    silence_duration_ms=QUIET.get(self.cfg.get("reply_speed", "normal"), 500)) if live else types.AutomaticActivityDetection(disabled=True)))
+
+    async def warm_up(self):
+        """Runs once after he wakes up. The first call is slow on a Pi, so this one gets it out of the way. Nothing is said or sent."""
+        for _ in range(30):
+            await asyncio.sleep(4)
+            if self.is_busy() or self.session:
+                return
+            try:
+                await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo("generativelanguage.googleapis.com", 443), 5)
+            except (OSError, asyncio.TimeoutError):
+                continue                        # no internet yet
+            try:
+                name = self.model or self.cfg["models"].split(",")[0].strip()
+                async with asyncio.timeout(20):
+                    async with self.client.aio.live.connect(model=name, config=self.line_setup(True)[2]):
+                        pass
+                say_log("   Warmed up.")
+            except Exception as e:
+                say_log("   Couldn't warm up, which is fine:", repr(e)[:120])
+            return
+
+    async def connect(self, live=False):
+        if self.session:
+            return
+        t0 = time.monotonic()
+        lock, search, config = self.line_setup(live)
         names = [m.strip() for m in self.cfg["models"].split(",") if m.strip()]
         if self.silent.issuperset(names):   # every model has gone quiet once, so start over
             self.silent.clear()
@@ -430,7 +476,9 @@ class TV:
                 say_log(f"   {name} didn't connect:", repr(e)[:200])
                 continue
             self.ctx, self.model = ctx, name
-            say_log("   Connected to Google, using", name)
+            took = time.monotonic() - t0
+            say_log(f"   Connected to Google in {took:.1f} seconds, using", name)
+            speed.note("lines", took)
             self.reader = asyncio.create_task(self.read_answers(self.session))
             return
         if self.old_voice and self.cfg["voice"] != self.old_voice and not isinstance(problem, (OSError, asyncio.TimeoutError)):
@@ -523,7 +571,7 @@ class TV:
                 out += bit
         return bytes(out)
 
-    hush = 0.0
+    hush = quiet_from = 0.0
 
     async def say(self, pcm):
         if self.skip_old:
@@ -532,6 +580,10 @@ class TV:
             self.speaker = self.Speaker()
             self.speaker.rate = voice_rate(self.cfg)
             await self.speaker.open()
+            if self.live and self.quiet_from:       # how long you waited after you stopped talking
+                waited, self.quiet_from = time.monotonic() - self.quiet_from, 0.0
+                say_log(f"   Answered {waited:.1f} seconds after you stopped talking.")
+                speed.note("answers", waited)
             self.hush = 0.0
             self.over.start()
             self.misses = 0
@@ -998,11 +1050,16 @@ class TV:
                 await self.camera_off("question")
 
     # ---- staying on, with no button to hold
-    async def stay_on(self, seconds=None, ears=None, early=(), before=()):
+    async def dial(self):
+        """Starts a new line for talking back and forth."""
+        await self.hang_up()                # any old line was set up for the button
+        await self.connect(live=True)
+
+    async def stay_on(self, seconds=None, ears=None, early=(), before=(), line=None):
         """With seconds set, it was woken by its name, and stops after that much quiet."""
         limit = seconds or self.cfg.getint("live_minutes", 10) * 60
-        await self.hang_up()                # that line was set up for the button
-        self.live, self.text = True, ""
+        line = line or asyncio.create_task(self.dial())     # dialing already, while everything else gets ready
+        self.live, self.text, self.quiet_from = True, "", 0.0
         if seconds:
             say_log(f"I heard my name. Listening until it's quiet for {seconds} seconds.")
         else:
@@ -1028,14 +1085,18 @@ class TV:
                 if time.time() - self.last_used > (max(limit, ANSWER_WAIT) if spoken >= 3 else limit):
                     say_log("   It's been quiet, so it's turning off.")
                     break
-                if not self.session:        # first time, or Google ended the call
+                if not self.session or line:        # first time, or Google ended the call
                     if pics:
                         pics.cancel()
                         await asyncio.gather(pics, return_exceptions=True)
                     drops = drops + 1 if time.time() - getattr(self, "joined", 0) < 20 else 1
                     if drops > 4:
                         raise ConnectionError("The connection keeps dropping.")
-                    await self.connect(live=True)
+                    if line:
+                        first, line = line, None
+                        await first
+                    else:
+                        await self.connect(live=True)
                     self.joined, self.mood = time.time(), "live"
                     pics = asyncio.create_task(self.send_pictures(starting, asyncio.get_running_loop().create_future()))
                     joins += 1
@@ -1086,6 +1147,8 @@ class TV:
                         self.last_used = time.time()
                     if room and self.level > max(0.02, min(room) * 1.5):
                         self.heard_at = time.time()
+                    if room and self.level > max(0.03, min(room) * 2.5):
+                        self.quiet_from = now
                     if room and self.level < max(0.02, min(room) * 1.5):
                         self.over.rest(pcm)
                     room.append(self.level)     # talking has gaps in it, a fan or a car doesn't
@@ -1098,6 +1161,9 @@ class TV:
             problem = e
         finally:
             self.live = False
+            if line:                            # it never got used
+                line.cancel()
+                await asyncio.gather(line, return_exceptions=True)
             await asyncio.gather(starting, return_exceptions=True) if "starting" in locals() else None
             if pics:
                 pics.cancel()
@@ -1128,7 +1194,7 @@ class TV:
                 await asyncio.sleep(0.1)
                 continue
             self.mic_free.clear()
-            ears, handed_over = Ears(self.Mic()), False
+            ears, handed_over, line = Ears(self.Mic()), False, None
             try:
                 await ears.open()
                 wake.fresh()
@@ -1138,6 +1204,7 @@ class TV:
                     before.append(loudness(pcm))
                     if not await asyncio.to_thread(wake.heard, pcm):
                         continue
+                    line = asyncio.create_task(self.dial())
                     after = [await ears.read() for _ in range(4)]
                     if max(map(loudness, after)) < 0.05:     # you're waiting for a sign
                         await self.chirp(880)
@@ -1147,7 +1214,7 @@ class TV:
                     if self.want_mic:
                         break
                     handed_over = True
-                    self.live_task = asyncio.create_task(self.stay_on(self.cfg.getint("listen_seconds", 4), ears, after, before))
+                    self.live_task = asyncio.create_task(self.stay_on(self.cfg.getint("listen_seconds", 4), ears, after, before, line))
                     break
             except asyncio.CancelledError:
                 raise
@@ -1156,6 +1223,10 @@ class TV:
                 await asyncio.sleep(5)
             finally:
                 if not handed_over:
+                    if line:                    # it was dialing, but something else came up
+                        line.cancel()
+                        await asyncio.gather(line, return_exceptions=True)
+                        await self.hang_up()
                     await ears.close()
                 self.mic_free.set()
 
@@ -1260,12 +1331,18 @@ async def main():
         sys.exit("No Google key yet. Run:  bash ~/pocket-tv/setup.sh")
     tv = TV(cfg, KEY_FILE.read_text().strip(), Camera(cfg.getint("camera_rotation"), cfg.get("camera_kind", "night")))
     tv.settings_file = HERE / "settings.ini"
+    eyes = asyncio.create_task(asyncio.to_thread(tv.camera.load))
+    ears = None
+    if cfg.getboolean("wake", True):
+        from wake import Wake
+        ears = asyncio.create_task(asyncio.to_thread(Wake, cfg.get("wake_level", "normal")))
     try:
         set_volume(cfg.getint("volume", 100))
     except Exception as e:
         say_log("Couldn't set the volume:", repr(e)[:100])
     stop = threading.Event()
-    painter = threading.Thread(target=paint, args=(tv, Panel(cfg.getboolean("flip_screen")), stop))
+    panel, face_at = WAKING() if WAKING else (Panel(cfg.getboolean("flip_screen")), speed.since_power())
+    painter = threading.Thread(target=paint, args=(tv, panel, stop))
     painter.start()
     tv.link = Link(tv)
     alarms = asyncio.create_task(tv.link.watch_alarms())
@@ -1276,21 +1353,28 @@ async def main():
     button = Button(17, pull_up=True)
     poll = asyncio.create_task(watch_button(lambda: button.is_pressed, tv))
     waiting = None
-    if cfg.getboolean("wake", True):
+    if ears:
         try:
-            from wake import Wake
-            wake = await asyncio.to_thread(Wake, cfg.get("wake_level", "normal"))
-            waiting = asyncio.create_task(tv.wait_for_name(wake))
+            waiting = asyncio.create_task(tv.wait_for_name(await ears))
             say_log('Listening for "Hey Poopsik".')
         except Exception as e:
             say_log("The wake phrase isn't set up, so only the button works.", repr(e)[:200])
     print("Ready. Hold the button and ask, or tap it once to stay on.", flush=True)
+    ready_at = speed.since_power()
+    say_log(f"His face was up {face_at:.0f} seconds after the power came on, and he was ready at {ready_at:.0f}.")
+    speed.started(face_at, ready_at)
+    try:
+        await eyes
+    except Exception as e:                      # he can still hear and talk without it
+        say_log("The camera isn't answering. Check both ends of its ribbon.", repr(e)[:150])
     READY_FILE.write_text(str(time.time()))     # tells update.sh that this version starts
+    warm = asyncio.create_task(tv.warm_up())
     try:
         await tv.housekeeping()
     finally:
         poll.cancel()
         alarms.cancel()
+        warm.cancel()
         if waiting:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)

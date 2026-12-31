@@ -24,6 +24,8 @@ It only downloads from this project, and goes back to the last version if the ne
 curl -fsSL https://raw.githubusercontent.com/L8rMr/pocket-tv/main/update.sh -o /tmp/u.sh && bash /tmp/u.sh
 ```
 
+**If you'd rather have the normal startup:** updating also turns off a few Raspberry Pi startup steps he doesn't need (cloud-init once it has done its job, ModemManager, and waiting for the network). `tv-update --slow-start` puts them back.
+
 Your Google key is kept only on the Pi, in `~/.config/pocket-tv/key`. Settings are in `~/pocket-tv/settings.ini`.
 
 ## Thanks

@@ -223,6 +223,7 @@ const PAGES = {
       phonePanel(),
       panel("Listening", toggle("wake", `Wake up to “Hey Poopsik”`, "He listens for this on the Pi itself. Nothing goes to Google until he hears it."),
         choose("wake_level", "How easily he wakes", [["low", "Hard"], ["normal", "Normal"], ["high", "Easy"]], "Pick Hard if he wakes up by mistake."),
+        choose("reply_speed", "How soon he answers", [["patient", "Patient"], ["normal", "Normal"], ["quick", "Quick"]], "Quick can cut you off if you pause. It counts from the next chat."),
         choose("interrupt", "Cut him off by", [["voice", "Talking"], ["name", "His name"], ["no", "Button only"]], "If he keeps stopping for no reason, pick His name."),
         range("listen_seconds", "Keeps listening after he answers", 2, 15, 1, sec), range("live_minutes", "Stays on after a button tap", 1, 60, 1, min, "Counts quiet time only.")),
       panel("Screen and camera", toggle("captions", "Show his words"), range("nap_minutes", "Falls asleep after", 1, 30, 1, min), range("viewfinder_minutes", "Viewfinder closes after", 1, 30, 1, min), toggle("mirror", "Flip the viewfinder like a mirror", "Turn this off to read writing in it."), toggle("flip_screen", "Screen is upside down"),
@@ -279,7 +280,7 @@ const PAGES = {
     return [
       panel("Updates", news, h(".row", { style: "margin-top:14px" }, btn(u.new.length || !u.known ? "Update now" : "Update anyway", press(async () => { await tell("update"); watch(); }, "Updating. He'll be back in a minute or two."), u.new.length || !u.known ? "" : ".quiet"),
         btn("Check again", press(async () => { Object.assign(u, await tell("check_updates")); draw_news(); }, "Checked"), ".quiet")), prog, h("", { style: "margin-top:16px" }, toggle("auto_update", "Update by itself at 4 in the morning", "If a new version doesn't start, he goes back to the old one."))),
-      panel("Is everything OK?", h("p.soft", { style: "margin-bottom:12px" }, pi()), btn("Check everything", press(async () => {
+      panel("Is everything OK?", h("p.soft", { style: "margin-bottom:12px" }, pi()), pace() && h("p.soft", { style: "margin-bottom:12px" }, pace()), btn("Check everything", press(async () => {
         const { checks: all } = await tell("checkup"); checks.replaceChildren(...all.map(c => h("li", {}, h("", {}, h("strong", {}, c.what), c.more && h("p.soft", {}, c.more)), h("span.mark." + (c.good ? "yes" : "no"), {}, c.good ? "Good" : "Fix"))));
       })), checks),
       panel("Test his parts", h(".row", {}, btn("Speaker", press(() => tell("beep"), "You should have heard four notes."), ".quiet"), btn("Screen", press(() => tell("bars"), "Color bars, with white on the left."), ".quiet"), btn("Camera", press(async () => { go("home"); bLook.click(); }), ".quiet"),
@@ -325,6 +326,12 @@ function phonePanel() {
   }
   api("networks").then(show, e => box.replaceChildren(h("p.soft", {}, e.message)));
   return panel("Away from home", box);
+}
+function pace() {
+  const p = S.speed || {}, out = [], sec = v => `${v} second${v === 1 ? "" : "s"}`;
+  if (p.start) out.push(`Turned on in ${sec(Math.round(p.start.ready))}, with his face up after ${Math.round(p.start.face)}${p.before ? `. It took ${Math.round(p.before)} before the speed update` : ""}.`);
+  if (p.answers) out.push(`Usually starts answering ${sec(p.answers)} after you stop talking.`);
+  return out.join(" ");
 }
 function pi() {
   const p = S.pi, out = [];

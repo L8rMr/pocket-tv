@@ -11,6 +11,42 @@ news() {        # he says it out loud, and the web app shows it
   if [ "$AUTO" = 1 ]; then printf '%s' "$1" > "$CONF/update-result"; fi
 }
 
+faster_start() {    # skips startup steps he doesn't need. Undo it with: tv-update --slow-start
+  local turned_off="" s
+  for s in NetworkManager-wait-online.service ModemManager.service; do
+    if systemctl is-enabled -q "$s" 2>/dev/null; then
+      if sudo systemctl disable -q "$s"; then turned_off="$turned_off $s"; fi
+    fi
+  done
+  # cloud-init only matters the first time a new card starts. It stays on unless that's done and your Wi-Fi is saved elsewhere
+  if [ -d /etc/cloud ] && [ ! -e /etc/cloud/cloud-init.disabled ] && [ -e /var/lib/cloud/instance/boot-finished ] \
+     && sudo sh -c 'grep -rqs "wifis:" /etc/netplan || grep -rqs "type=wifi" /etc/NetworkManager/system-connections'; then
+    if sudo touch /etc/cloud/cloud-init.disabled; then turned_off="$turned_off cloud-init"; fi
+  fi
+  if [ -n "$turned_off" ]; then
+    echo "$turned_off" >> "$CONF/turned-off"
+    say "Turned off at startup:$turned_off. To undo that: tv-update --slow-start"
+  fi
+}
+
+slow_start() {
+  local s
+  for s in $(cat "$CONF/turned-off" 2>/dev/null || true); do
+    case "$s" in
+      cloud-init) sudo rm -f /etc/cloud/cloud-init.disabled ;;
+      NetworkManager-wait-online.service|ModemManager.service) sudo systemctl enable -q "$s" ;;
+    esac
+  done
+  rm -f "$CONF/turned-off"; touch "$CONF/slow-start"
+  say "Startup is back to how it was. It counts from the next time you turn him on."
+}
+
+time_before() { # how long the old version took to turn on, so the app can compare
+  [ ! -f "$CONF/speed.json" ] || return 0
+  local t; t="$(journalctl -b -u pocket-tv -o short-monotonic --no-pager 2>/dev/null | grep -m1 'Ready\. Hold' | sed -n 's/^\[ *\([0-9]*\)\..*/\1/p')" || true
+  if [ -n "$t" ] && [ "$t" -gt 5 ] && [ "$t" -lt 300 ]; then echo "{\"before\": $t}" > "$CONF/speed.json"; fi
+}
+
 root_bits() {   # the few things that need your password, only when they've changed
   local ctl=/usr/bin/systemctl me; me="$(id -un)"
   cat > "$TMP/unit" <<UNIT
@@ -35,13 +71,26 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+  cat > "$TMP/mainunit" <<UNIT
+[Unit]
+Description=Pocket TV
+After=sound.target
+[Service]
+User=$me
+WorkingDirectory=$APP
+ExecStart=$APP/env/bin/python $APP/tv.py
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
   cat > "$TMP/rule" <<RULE
 $me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update, /usr/local/sbin/pocket-tv-net ""
 RULE
-  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/rule" "$TMP/new/nethelper.py" | sha256sum)"
+  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/mainunit" "$TMP/rule" "$TMP/new/nethelper.py" | sha256sum)"
   if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ] && [ -x /usr/local/sbin/pocket-tv-net ]; then return; fi
   if [ "$AUTO" = 1 ]; then news "This update needs you to type tv-update on the Pi once."; say "Run tv-update by hand once."; exit 1; fi
-  say "Letting it update, restart, and turn off by voice, and adding the web app and the Wi-Fi switcher. This may ask for your Pi password."
+  say "Letting it update, restart, and turn off by voice, adding the web app and the Wi-Fi switcher, and making him start sooner. This may ask for your Pi password."
   sudo visudo -cqf "$TMP/rule"
   sudo install -m 755 -o root -g root "$TMP/new/nethelper.py" /usr/local/sbin/pocket-tv-net
   # His own setup network hands out addresses with this. Without it, everything else still works
@@ -49,9 +98,11 @@ RULE
   sudo install -m 440 -o root -g root "$TMP/rule" /etc/sudoers.d/pocket-tv
   sudo install -m 644 -o root -g root "$TMP/unit" /etc/systemd/system/pocket-tv-update.service
   sudo install -m 644 -o root -g root "$TMP/webunit" /etc/systemd/system/pocket-tv-web.service
+  sudo install -m 644 -o root -g root "$TMP/mainunit" /etc/systemd/system/pocket-tv.service
   sudo ln -sf "$APP/update.sh" /usr/local/bin/tv-update
   sudo systemctl daemon-reload
   sudo systemctl enable -q pocket-tv-web
+  [ -f "$CONF/slow-start" ] || faster_start
   printf '%s\n' "$want" > "$CONF/allowed"
 }
 
@@ -74,6 +125,7 @@ main() {
   AUTO=0; [ "${1:-}" = --auto ] && AUTO=1
   APP="$HOME/pocket-tv"; TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   mkdir -p "$CONF"
+  if [ "${1:-}" = --slow-start ]; then slow_start; return; fi
   [ -x "$APP/env/bin/python" ] || { echo "Run setup.sh first."; exit 1; }
   trap 'news "The update did not finish, so nothing changed. Check the internet, and try again."' ERR
 
@@ -87,6 +139,7 @@ main() {
   local FILES; mapfile -t FILES < <(cd "$TMP/new" && ls -- *.py *.sh *.txt *.dts web.html web.css web.js web-*.png web-*.woff2)
   [ -s "$TMP/new/tv.py" ]
   bash -n "$TMP/new/update.sh"
+  time_before
   root_bits
 
   if ! "$APP/env/bin/python" -c "import sherpa_onnx" 2>/dev/null; then

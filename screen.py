@@ -16,6 +16,36 @@ def font(size):
     return ImageFont.load_default(size)
 
 
+def wake_up():
+    """Puts his sleeping face up while the slow parts load. Returns a function that stops it and hands over the screen."""
+    import configparser, threading
+    from pathlib import Path
+    c = configparser.ConfigParser(interpolation=None)
+    c.read(Path(__file__).resolve().parent / "settings.ini")
+    cfg = c["tv"] if c.has_section("tv") else {}
+    panel = Panel(str(cfg.get("flip_screen", "no")).strip().lower() in ("yes", "on", "true", "1"))
+    stop, seen = threading.Event(), []
+
+    def paint():
+        face = Face(cfg.get("face", "tv"))
+        while not stop.is_set():
+            face.wear(cfg.get("face", "tv"), cfg.get("hat", "none") == "ushanka")
+            face.busy_at = 0.0                  # so he looks asleep
+            panel.show(face.draw("idle"))
+            if not seen:
+                with open("/proc/uptime") as f:
+                    seen.append(float(f.read().split()[0]))
+            stop.wait(0.3)                      # slowly, because loading needs the processor more
+    t = threading.Thread(target=paint, daemon=True)
+    t.start()
+
+    def done():
+        stop.set()
+        t.join()
+        return panel, seen[0] if seen else 0.0
+    return done
+
+
 class Panel:
     """Talks to the real screen over SPI. Pins: D/C 25, RESET 24, CS 8."""
 
