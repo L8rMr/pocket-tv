@@ -6,7 +6,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="$HOME/pocket-tv"
 if [ "$SRC" != "$APP" ]; then
   mkdir -p "$APP"
-  for f in $(cd "$SRC" && ls -- *.py *.sh *.txt *.dts web.html web.css web.js web-*.png web-*.woff2); do cp "$SRC/$f" "$APP/$f"; done
+  for f in $(cd "$SRC" && ls -- *.py *.sh *.txt *.dts web.html web.css web.js web-*.png); do cp "$SRC/$f" "$APP/$f"; done
   [ -f "$APP/settings.ini" ] || cp "$SRC/settings.ini" "$APP/settings.ini"
 fi
 cd "$APP"
@@ -14,7 +14,7 @@ cd "$APP"
 echo "== 1 of 5: Installing what it needs. This can take 20 minutes, and it looks frozen while it works. Do not type anything."
 sudo apt-get update -qq
 sudo apt-get install -y -qq python3-venv python3-picamera2 python3-pil python3-numpy python3-spidev \
-  python3-gpiozero python3-lgpio alsa-utils device-tree-compiler fonts-dejavu-core
+  python3-gpiozero python3-lgpio alsa-utils ffmpeg device-tree-compiler fonts-dejavu-core
 python3 -m venv --system-site-packages env
 ./env/bin/pip install -q "google-genai>=3,<4"
 

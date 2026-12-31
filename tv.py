@@ -12,9 +12,11 @@ from pathlib import Path
 import speed
 from google import genai
 from google.genai import types
-from link import Link
+from link import HOME, Link, write_json
 from overlap import Overlap
-from screen import STYLES, Face, Panel, card, fit, viewfinder
+from record import Recorder
+from PIL import Image
+from screen import STYLES, Face, Panel, card, fit, rec_light, viewfinder
 
 HERE = Path(__file__).resolve().parent
 KEY_FILE = Path.home() / ".config/pocket-tv/key"
@@ -134,6 +136,15 @@ def tools(more=(), search=False):
           "what you see', 'open the viewfinder', 'be a mirror', 'close the camera', or 'show your face'. Use mirror only if they ask to flip it.",
           parameters=S(type=T.OBJECT, required=["on"], properties={"on": S(type=T.BOOLEAN), "mirror": S(type=T.BOOLEAN,
               description="True flips it like a mirror. False makes writing read the right way.")})),
+        F(name="record", description="Record what's going on to your own memory card, or stop recording. For 'record what's going on', 'record this', "
+          "'record a voice memo' (sound), or 'stop recording'. They can watch it later in your web app. You can keep talking with them while it runs.",
+          parameters=S(type=T.OBJECT, required=["on"], properties={"on": S(type=T.BOOLEAN), "kind": S(type=T.STRING, enum=["video", "sound"]),
+              "minutes": S(type=T.NUMBER, description="Only if they said how long.")})),
+        F(name="take_picture", description="Take one picture and keep it on your memory card. Only for 'take a picture' or 'save a photo', not for just looking at something."),
+        F(name="wifi", description="See which network you're on and which ones you know, or switch to one you already know. For 'what Wi-Fi are you on', 'use my phone's hotspot', "
+          "or 'go back to the home Wi-Fi'. A new network has to be added in your web app, because it needs a password. Never ask for a password out loud.",
+          parameters=S(type=T.OBJECT, required=["action"], properties={"action": S(type=T.STRING, enum=["check", "switch"]),
+              "network": S(type=T.STRING, description="'phone' for their hotspot, 'home' for the strongest known Wi-Fi, or the exact name of a known network.")})),
         F(name="go_to_sleep", description="Stop listening until they say your name again. For 'go to sleep', 'stop listening', or 'that's all'."),
         F(name="update_software", description="Get the newest version of your own software. Restarts you."),
         F(name="turn_off", description="Shut the whole TV down. Someone has to unplug it and plug it back in to start it again."),
@@ -163,7 +174,7 @@ def beep(*notes):
 
 
 def brightness(jpg):
-    from PIL import Image, ImageStat
+    from PIL import ImageStat
     return round(ImageStat.Stat(Image.open(io.BytesIO(jpg)).convert("L")).mean[0] / 2.55)
 
 
@@ -196,10 +207,15 @@ class Ears:
         await self.mic.open()
         self.task = asyncio.create_task(self.pump())
 
+    tap = None                              # a recording listens in here
+
     async def pump(self):
         try:
             while True:
-                self.q.put_nowait(await self.mic.read())
+                pcm = await self.mic.read()
+                if Ears.tap:
+                    Ears.tap(pcm)
+                self.q.put_nowait(pcm)
         except Exception as e:
             self.q.put_nowait(e)
 
@@ -221,6 +237,7 @@ def voice_rate(cfg):
 
 class Speaker:
     rate = 24000            # slower than Gemini's 24000 makes the voice deeper
+    lead = 0.5              # seconds of sound sent ahead, so a busy moment can't leave a gap in his voice
 
     async def open(self):
         self.stopped, self.ends = False, 0.0
@@ -239,7 +256,7 @@ class Speaker:
             if not self.stopped:
                 raise RuntimeError("The speaker isn't answering. Is the mic board on all the way?")
             return
-        await asyncio.sleep(max(0, self.ends - time.monotonic() - 0.25))
+        await asyncio.sleep(max(0, self.ends - time.monotonic() - self.lead))
 
     def pause(self):
         """Stops him mid-word, with nothing lost."""
@@ -263,12 +280,25 @@ class Speaker:
         await self.p.wait()
 
 
+SMALL = 320, 240
+
+
+def from_yuv(a):
+    """The camera's small picture, as half its size in color."""
+    w, h = SMALL
+    line = a.shape[1]                       # rows can have padding at the end
+    a = a.reshape(-1)
+    y = a[:line * h].reshape(h, line)[::2, :w:2]
+    u, v = (a[line * h + i * line * h // 4:][:line * h // 4].reshape(h // 2, line // 2)[:, :w // 2] for i in (0, 1))
+    return Image.merge("YCbCr", [Image.fromarray(x.copy()) for x in (y, u, v)]).convert("RGB")
+
+
 class Camera:
     """The camera is only on while something needs it: a question, a chat, or the viewfinder."""
 
     def __init__(self, rotation, kind="night"):
         self.how = rotation, kind
-        self.cam, self.on, self.loading = None, False, threading.Lock()
+        self.cam, self.on, self.small, self.loading = None, False, False, threading.Lock()
         self.taking = threading.Lock()      # so it's never switched off halfway through a picture
 
     def load(self):
@@ -285,8 +315,13 @@ class Camera:
                 colors = Picamera2.load_tuning_file("ov5647_noir.json")
             except Exception as e:
                 say_log("Couldn't load the night camera's colors:", repr(e)[:100])
-        cam = Picamera2(tuning=colors)
-        cam.configure(cam.create_still_configuration(main={"size": (1296, 972)}, buffer_count=2))
+        cam, main = Picamera2(tuning=colors), {"size": (1296, 972)}
+        try:                                # the camera makes a small copy too, so the viewfinder hardly costs anything
+            cam.configure(cam.create_still_configuration(main=main, lores={"size": SMALL, "format": "YUV420"}, buffer_count=4))
+            self.small = True
+        except Exception as e:
+            say_log("The viewfinder is using full-size pictures:", repr(e)[:100])
+            cam.configure(cam.create_still_configuration(main=main, buffer_count=2))
         self.rotation, self.cam = rotation, cam
 
     def start(self):
@@ -303,7 +338,30 @@ class Camera:
 
     def view(self, mirror=False):
         """A small picture for his own screen. It never leaves the Pi."""
-        return fit(self.take().reduce(6), self.rotation, mirror)
+        if not self.small:
+            return fit(self.take().reduce(6), self.rotation, mirror)
+        with self.taking:
+            if not self.on:
+                raise RuntimeError("The camera is off.")
+            yuv = self.cam.capture_array("lores")
+        return fit(from_yuv(yuv), self.rotation, mirror)
+
+    def film(self, path, times):
+        """Records to a file with the Pi's own video chip, so it hardly slows him down."""
+        from picamera2.encoders import H264Encoder
+        from picamera2.outputs import FileOutput
+        self.usual = self.cam.camera_controls["FrameDurationLimits"][:2]
+        self.cam.set_controls({"FrameDurationLimits": (66666, 66666)})      # 15 pictures a second
+        self.encoder = H264Encoder(bitrate=2_500_000, repeat=True, iperiod=30)
+        try:
+            self.cam.start_encoder(self.encoder, FileOutput(str(path), pts=str(times)), name="main")
+        except BaseException:
+            self.cam.set_controls({"FrameDurationLimits": self.usual})
+            raise
+
+    def film_stop(self):
+        self.cam.stop_encoder(self.encoder)
+        self.cam.set_controls({"FrameDurationLimits": self.usual})
 
     def photo(self):
         img = self.take()
@@ -347,6 +405,8 @@ class TV:
         self.after = self.old_voice = None
         self.over, self.wake, self.misses, self.skip_since = Overlap(), None, 0, 0.0      # for talking over him
         self.eyes, self.eye_lock = set(), asyncio.Lock()    # who needs the camera right now
+        self.tape = Recorder(self)
+        Ears.tap = self.tape.hear
         self.view, self.view_until, self.view_task, self.view_ready = None, 0.0, None, asyncio.Event()
 
     # ---- the camera, shared by a question, a chat, a look from the app, and the viewfinder
@@ -391,7 +451,9 @@ class TV:
                 t = time.monotonic()
                 self.view = (await asyncio.to_thread(self.camera.view, self.cfg.getboolean("mirror", True)), time.time())
                 self.view_ready.set()
-                await asyncio.sleep(max(0.02, 0.09 - (time.monotonic() - t)))
+                took = time.monotonic() - t
+                # talking comes first, so the picture slows down while he does, and more if it's hard work
+                await asyncio.sleep(max(took * (3 if self.mood == "talk" else 0.7), (0.2 if self.mood == "talk" else 0.09) - took))
         except Exception as e:
             say_log("   The viewfinder stopped:", repr(e)[:120])
         finally:
@@ -750,7 +812,7 @@ class TV:
         if "models" in changes:
             self.model = None
             self.silent.clear()
-        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "listen_seconds", "live_minutes", "daily_limit"}:
+        if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "record_minutes", "listen_seconds", "live_minutes", "daily_limit"}:
             await self.refresh()
 
     # ---- things it can do to itself when you ask
@@ -880,6 +942,20 @@ class TV:
                 return "Done. Your face is back." if was else "It wasn't open. They can already see your face."
             m = self.cfg.getfloat("viewfinder_minutes", 2)
             return f"Done. Your screen shows what your camera sees. It closes by itself in {m:g} minute{'' if m == 1 else 's'}, or when they ask. Say so in a few words."
+        if name == "record":
+            if not args.get("on"):
+                took = await self.tape.stop()
+                return "You weren't recording." if took is None else f"Stopped and saved, {took:.0f} seconds long. It shows up in the web app, under Recordings, in a moment."
+            kind = "sound" if args.get("kind") == "sound" else "video"
+            if not await self.tape.start(kind, args.get("minutes")):
+                return "You're already recording."
+            m = (self.tape.until - time.time()) / 60
+            return f"Recording {kind} now, with REC on your screen. It stops by itself after {m:.0f} minutes, or when they say to stop. Say out loud, in a few words, that you're recording."
+        if name == "take_picture":
+            await self.tape.picture()
+            return "Taken and saved. It's in the web app, under Recordings. Say so in a few words."
+        if name == "wifi":
+            return await self.wifi(args)
         if name == "go_to_sleep":
             async def sleep():
                 self.live = False
@@ -898,6 +974,37 @@ class TV:
         if self.link and name in self.link.names:
             return await self.link.run(name, args)
         return "There's no tool by that name."
+
+    async def wifi(self, args):
+        """Looking is free. Switching goes through the web app's side, which also watches what happens after."""
+        try:
+            p = await asyncio.create_subprocess_exec("sudo", "-n", "/usr/local/sbin/pocket-tv-net", stdin=asyncio.subprocess.PIPE,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            got = json.loads((await asyncio.wait_for(p.communicate(b'{"do": "list"}'), 25))[0])
+            here = await asyncio.create_subprocess_exec("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active", stdout=asyncio.subprocess.PIPE)
+            on = [x.rsplit(":", 1)[0].replace("\\:", ":") for x in (await here.communicate())[0].decode().split("\n") if x.endswith("wireless")]
+        except (OSError, ValueError, asyncio.TimeoutError):
+            return "You can't see the networks yet. They need to type tv-update on the Pi once."
+        saved = got.get("saved", [])
+        label = lambda x: "the phone's hotspot" if x["id"] == "poopsik-phone" else x["name"]
+        now = next((label(x) for x in saved if x["id"] in on), "no Wi-Fi")
+        if args.get("action") != "switch":
+            return f"You're on {now}. You know: " + (", ".join(map(label, saved)) or "none") + ". New ones are added in the web app, under Wi-Fi."
+        want = str(args.get("network") or "").strip().lower()
+        if want in ("home", "wifi", "wi-fi"):
+            use = "home"
+        else:
+            use = next((x["id"] for x in saved if want and (x["name"].lower() == want or (x["id"] == "poopsik-phone" and ("phone" in want or "hotspot" in want)))), None)
+        if not use:
+            return "You don't know that network. They can add it in the web app, under Wi-Fi. The ones you know: " + (", ".join(map(label, saved)) or "none") + "."
+        if use in on:
+            return "You're already on it."
+
+        async def go():
+            self.live = False
+            write_json(HOME / "net-request", {"use": use, "at": time.time()})
+        self.later(go, 8)
+        return "Switching right after this sentence. Say you'll be gone for up to a minute, and that your screen will show how it went."
 
     async def root(self, *command):
         """Only the few exact commands that update.sh allowed."""
@@ -992,6 +1099,7 @@ class TV:
                 saved, heard, loudest, t0 = [], 0, 0.0, time.time()
                 while self.held.is_set() and time.time() - t0 < LONGEST:
                     pcm = await mic.read()
+                    self.tape.hear(pcm)
                     heard += 1
                     self.level = loudness(pcm)
                     loudest = max(loudest, self.level)
@@ -1230,6 +1338,25 @@ class TV:
                     await ears.close()
                 self.mic_free.set()
 
+    async def hear_for_tape(self):
+        """With the wake phrase off, nothing else keeps the mic open, so a recording needs its own ears."""
+        while True:
+            await asyncio.sleep(0.1)
+            if self.wake or not self.tape.on or self.want_mic or self.is_busy() or (self.live_task and not self.live_task.done()) or (self.task and not self.task.done()):
+                continue
+            self.mic_free.clear()
+            ears = Ears(self.Mic())
+            try:
+                await ears.open()
+                while self.tape.on and not self.want_mic:
+                    await ears.read()
+            except Exception as e:
+                say_log("   The recording has no sound right now:", repr(e)[:120])
+                await asyncio.sleep(3)
+            finally:
+                await ears.close()
+                self.mic_free.set()
+
     async def chirp(self, *notes):
         s = self.Speaker()
         await s.open()
@@ -1300,6 +1427,8 @@ def paint(tv, panel, stop):
             tv.frame = viewfinder(tv.view[0], tv.mood, tv.level_now(), tv.text if face.captions else "", t, tv.live)
         else:
             tv.frame = face.draw(tv.mood, tv.level_now(), tv.text, live=tv.live or bool(tv.link and tv.link.peek))
+        if tv.tape.on:
+            tv.frame = rec_light(tv.frame, time.time() - tv.tape.since)
         panel.show(tv.frame)
         took = time.time() - t
         # smooth while something is happening, and easy on the Pi the rest of the time
@@ -1340,6 +1469,7 @@ async def main():
         set_volume(cfg.getint("volume", 100))
     except Exception as e:
         say_log("Couldn't set the volume:", repr(e)[:100])
+    sys.setswitchinterval(0.001)            # his voice shouldn't wait behind a picture
     stop = threading.Event()
     panel, face_at = WAKING() if WAKING else (Panel(cfg.getboolean("flip_screen")), speed.since_power())
     painter = threading.Thread(target=paint, args=(tv, panel, stop))
@@ -1369,12 +1499,22 @@ async def main():
         say_log("The camera isn't answering. Check both ends of its ribbon.", repr(e)[:150])
     READY_FILE.write_text(str(time.time()))     # tells update.sh that this version starts
     warm = asyncio.create_task(tv.warm_up())
+    tape = [asyncio.create_task(tv.hear_for_tape()), asyncio.create_task(tv.tape.catch_up())]
+    # "Turn off" and updates end him politely, so a recording is saved first
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
         await tv.housekeeping()
+    except asyncio.CancelledError:
+        pass
     finally:
         poll.cancel()
         alarms.cancel()
         warm.cancel()
+        for t in tape:
+            t.cancel()
+        await tv.tape.stop()
+        if hasattr(tv.tape, "job"):
+            await asyncio.wait({tv.tape.job}, timeout=20)
         if waiting:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)

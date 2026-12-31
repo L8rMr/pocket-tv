@@ -78,7 +78,7 @@ class Overlap:
         k = max(0, min(len(self.out), k))
         self.out = np.concatenate([self.out[:k], np.zeros(int(seconds * RATE), np.float32), self.out[k:]])
         self.due += seconds
-        self.found, self.done = 0.0, len(self.mic)
+        self.found, self.done, self.mic_at = 0.0, len(self.mic), None
 
     def piece(self, start, n):
         """n samples of what he played, with silence where there was nothing."""
@@ -148,7 +148,11 @@ class Overlap:
         self.last_clean = pcm
         if self.t0 is None:
             return False
-        if self.mic_at is None or abs(now - self.mic_at) > 0.35:        # the mic never skips, so its own count is the best clock
+        # The mic never skips, so its own count is the best clock. Sound that's handled late, because the Pi is busy, still lines up
+        early = self.mic_at is not None and now - self.mic_at < -0.2        # it began counting at a busy moment
+        if self.mic_at is None or early or now - self.mic_at > 2.5:
+            if early:
+                self.found = 0.0
             self.mic_from = round((now - self.t0) * RATE) - len(a)
             self.mic, self.done = np.zeros(0, np.float32), 0
             self.mic_at = now

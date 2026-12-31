@@ -757,6 +757,18 @@ def viewfinder(view, mood, level, text, t, live=False):
     return img
 
 
+def rec_light(img, seconds):
+    """Stays on top of everything while he records, so nobody can miss it."""
+    img = img.copy()
+    d = ImageDraw.Draw(img)
+    words = f"REC {int(seconds) // 60}:{int(seconds) % 60:02}"
+    d.rounded_rectangle((3, 3, 25 + d.textlength(words, font=SMALL), 20), 5, fill=(20, 14, 26), outline=RED)
+    if seconds % 1 < 0.6:
+        d.ellipse((8, 8, 15, 15), fill=RED)
+    d.text((20, 12), words, font=SMALL, fill=(255, 255, 255), anchor="lm")
+    return img
+
+
 def card(kind, words):
     """Something other than his face: the code for a new phone, or color bars for testing."""
     img = Image.new("RGB", (W, H), (38, 24, 44))

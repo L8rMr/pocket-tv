@@ -8,14 +8,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import speed
+import record, speed
 HOME = Path.home() / ".config/pocket-tv"
 REPO = "L8rMr/pocket-tv"
 NET = Path("/usr/local/sbin/pocket-tv-net")
 FILES = {"/": ("web.html", "text/html; charset=utf-8"), "/web.css": ("web.css", "text/css; charset=utf-8"),
          "/web.js": ("web.js", "text/javascript; charset=utf-8"), "/icon.png": ("web-icon.png", "image/png"),
          "/apple-touch-icon.png": ("web-icon.png", "image/png"), "/apple-touch-icon-precomposed.png": ("web-icon.png", "image/png"),
-         **{f"/{n}": (n, "font/woff2") for n in ("web-title.woff2", "web-title-ru.woff2", "web-text.woff2", "web-text-ru.woff2")},
          **{f"/{n}": (n, "image/png") for n in ("web-monster-hat.png", "web-monster.png", "web-tv.png", "web-carpet.png", "web-baby.png", "web-classic.png")}}
 VOICES = """Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina
 Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix
@@ -26,7 +25,7 @@ RULES = {
     "name": re.compile(r"[^\W_][\w '\-]{0,23}"), "voice": tuple(VOICES), "depth": (0, 30), "accent": ("none", "russian", "british", "french", "italian"),
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "smoking": YESNO, "volume": (10, 100),
     "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "reply_speed": ("patient", "normal", "quick"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
-    "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
+    "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "record_minutes": (1, 60), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
     "web_search": YESNO, "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
 NEEDS_RESTART = {"camera_kind", "wake", "wake_level", "camera_rotation", "flip_screen"}
@@ -407,7 +406,7 @@ class Net:
             if kind == "wire" and bits[2] != "connected":
                 continue
             if out["kind"] in ("none", "setup") or kind == "wire":
-                out = {"kind": kind, "device": bits[0]}
+                out = {"kind": kind, "device": bits[0], "name": re.sub(r"\\(.)", r"\1", bits[3])}
         if "device" in out:
             ip = re.search(r"inet ([\d.]+)", run("ip", "-4", "-o", "addr", "show", "dev", out["device"])[1])
             out["ip"] = ip[1] if ip else ""
@@ -536,9 +535,24 @@ class Net:
                 cls.show("setup", cls.password(), 25)
 
     @classmethod
+    def asked_out_loud(cls):
+        """You told him to switch networks, so he left a note here."""
+        path = HOME / "net-request"
+        if path.exists():
+            q = read_json(path, {})
+            path.unlink(missing_ok=True)
+            if time.time() - float(q.get("at", 0)) < 60:
+                try:
+                    network({"what": "use_home"} if q["use"] == "home" else {"what": "use", "id": q["use"]})
+                except (Oops, KeyError) as e:
+                    cls.show("bad", str(e), 12)
+
+    @classmethod
     def watch(cls):
         while True:
-            time.sleep(10)
+            for _ in range(10):
+                time.sleep(1)
+                cls.asked_out_loud()
             try:
                 cls.tick(time.time())
             except Exception as e:
@@ -548,7 +562,7 @@ class Net:
 def networks():
     """What the app shows. Never a password."""
     here = Net.look(0)
-    out = {"ready": NET.exists(), "kind": here["kind"], "ip": here.get("ip", ""), "busy": Net.busy, "note": Net.note, "phone": None, "others": []}
+    out = {"ready": NET.exists(), "kind": here["kind"], "on": here.get("name", ""), "signal": pi().get("wifi"), "ip": here.get("ip", ""), "busy": Net.busy, "note": Net.note, "phone": None, "others": []}
     if out["ready"]:
         for x in net_root("list", timeout=20)["saved"]:
             if x["id"] == "poopsik-phone":
@@ -569,6 +583,9 @@ def network(q):
         return networks()
     if what == "use_phone":
         Net.move(Net.join, "poopsik-phone")
+        return {"moving": True}
+    if what == "use":
+        Net.move(Net.join, str(q["id"]))
         return {"moving": True}
     if what == "use_home":
         Net.move(net_root, "home")
@@ -659,7 +676,7 @@ def checkup():
             add("Your Google key", True)
         except Exception as e:
             bad = any(n in str(e) for n in ("400", "401", "403"))
-            add("Your Google key", False, "Google didn't accept it. Paste a new one below." if bad else "Couldn't check it.")
+            add("Your Google key", False, "Google didn't accept it. Replace it under Google and usage." if bad else "Couldn't check it.")
     else:
         add("Your Google key", False, "There isn't one yet. Paste it below.")
     p = pi()
@@ -693,6 +710,15 @@ def do(q, me):
         return ask("view", on=bool(q.get("on")))
     if what == "photo":
         return ask("photo")
+    if what == "record":
+        return ask("record", on=bool(q.get("on")), kind="sound" if q.get("kind") == "sound" else "video", timeout=40)
+    if what == "picture":
+        return ask("picture")
+    if what == "erase":
+        for n in q["names"]:
+            if record.NAME.fullmatch(str(n)):
+                (record.FOLDER / n).unlink(missing_ok=True)
+        return {"clips": record.clips()}
     if what == "mic":
         return ask("mic", timeout=40)
     if what == "alarm":
@@ -767,6 +793,8 @@ def look(path, me):
         return {"alarms": alarms()}
     if path == "/api/networks":
         return networks()
+    if path == "/api/clips":
+        return {"clips": record.clips(), "free": round(record.free_gb(), 1)}
     if path == "/api/history":
         return {"chats": history()}
     if path == "/api/update":
@@ -798,6 +826,44 @@ class Page(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def clip(self, name, save):
+        """One recording. Phones ask for a video a piece at a time."""
+        file = record.FOLDER / name
+        if not record.NAME.fullmatch(name) or not file.is_file():
+            return self.reply(404, {"error": "That recording is gone."})
+        size, a, z, code = file.stat().st_size, 0, None, 200
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        z = size - 1
+        if m and (m[1] or m[2]) and size:
+            a, z = (int(m[1]), min(int(m[2] or z), z)) if m[1] else (max(0, size - int(m[2])), z)
+            code = 206
+            if a > z:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+        self.send_response(code)
+        for k, v in (("Content-Type", {"mp4": "video/mp4", "m4a": "audio/mp4", "wav": "audio/wav", "jpg": "image/jpeg"}[name.rsplit(".")[-1]]), ("Content-Length", str(z - a + 1)),
+                     ("Accept-Ranges", "bytes"), ("Cache-Control", "private, max-age=3600"), ("X-Content-Type-Options", "nosniff"), ("Cross-Origin-Resource-Policy", "same-origin")):
+            self.send_header(k, v)
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {a}-{z}/{size}")
+        if save:
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(file, "rb") as f:
+            f.seek(a)
+            left = z - a + 1
+            while left > 0:
+                bit = f.read(min(65536, left))
+                if not bit:
+                    self.close_connection = True
+                    break
+                self.wfile.write(bit)
+                left -= len(bit)
 
     def good_host(self):
         """Only answers to its own names, so another website can't pretend to be it."""
@@ -835,13 +901,15 @@ class Page(BaseHTTPRequestHandler):
                 return self.reply(200, data, kind, [("ETag", tag), ("Cache-Control", "no-cache")])
             if path == "/manifest.json":
                 n = settings().get("name", "Poopsik")
-                return self.reply(200, {"name": n, "short_name": n, "display": "standalone", "start_url": "/", "background_color": "#c4d642", "theme_color": "#c4d642",
+                return self.reply(200, {"name": n, "short_name": n, "display": "standalone", "start_url": "/", "background_color": "#f2f2f7", "theme_color": "#f2f2f7",
                                         "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}]})
             if path == "/api/hello":
                 return self.reply(200, {"in": bool(self.who()), "name": settings().get("name", "Poopsik"), "on": active("pocket-tv")})
             me = self.who()
             if not me:
                 return self.reply(401, {"error": "This phone isn't connected yet."})
+            if path.startswith("/api/clip/"):
+                return self.clip(path[10:], "save=1" in urllib.parse.urlsplit(self.path).query)
             if path == "/api/screen.png":
                 return self.reply(200, base64.b64decode(ask("screen", timeout=3)["png"]), "image/png")
             out = look(path, me)

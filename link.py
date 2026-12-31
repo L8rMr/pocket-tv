@@ -218,7 +218,7 @@ class Link:
     async def command(self, q):
         tv, do = self.tv, q.get("do")
         if do == "state":
-            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view),
+            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view), "rec": tv.tape.state(),
                     "alarms": self.alarms}
         if do == "screen":
             img, out = getattr(tv, "frame", None), io.BytesIO()
@@ -269,6 +269,16 @@ class Link:
             else:
                 await tv.viewfinder(False)
             return
+        if do == "record":
+            if q.get("on"):
+                await tv.tape.start("sound" if q.get("kind") == "sound" else "video", q.get("minutes"))
+            else:
+                await tv.tape.stop()
+            return {"rec": tv.tape.state()}
+        if do == "picture":             # like a look through his camera, but he keeps it
+            if not tv.camera.on:
+                await tv.chirp(1175)
+            return {"name": await tv.tape.picture()}
         if do == "photo":
             return {"jpg": base64.b64encode(await self.photo()).decode()}
         if do == "mic":
