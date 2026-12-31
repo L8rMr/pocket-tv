@@ -1,0 +1,77 @@
+1.19 | 2026-12-31 | He knows his own updates, and stops on command
+- Ask him what's new, which version he has, or if there's an update
+- After an update, he tells you what changed
+- Say "stop listening," and he stops right away, with no goodbye
+- Software update in the app shows the version, what's new, and past updates
+
+1.18 | 2026-12-31 | Settings without restarts
+- Camera, screen, and wake phrase settings change without restarting him
+- The wake phrase loads first, and tries again if it fails
+- Listening shows if the wake phrase is working, and how loud his mic hears you
+
+1.17 | 2026-12-31 | A proper app, and recording
+- The app has new pages for everything, search, and dark mode
+- Record video, sound, or pictures to his memory card, by voice or in the app
+- Switch between known Wi-Fi networks by voice
+- He no longer interrupts himself when the viewfinder is on
+
+1.16 | 2026-12-31 | Faster
+- His face comes up first when he turns on
+- He answers sooner, and you can choose how soon
+- The app shows how long he takes to turn on and to answer
+
+1.15 | 2026-12-31 | Away from home
+- He can use your phone's hotspot and other Wi-Fi networks
+- He makes his own network when he can't find one, so you can add one from your phone
+
+1.14 | 2026-12-30 | The Carpet, improved
+- Red cloth, hammers and sickles, and a cigarette that stays lit
+
+1.13 | 2026-12-30 | Talk over him
+- Start talking, and he stops
+- A new face: the Carpet
+
+1.12 | 2026-12-30 | Viewfinder
+- His camera can show live on his own screen
+- Better colors for night cameras
+
+1.11 | 2026-12-30 | The app
+- Control him from your phone or computer
+- Timers, reminders, weather, calendar, Home Assistant, and shortcuts
+- One smooth talking face
+
+1.10 | 2026-12-30 | Fewer pauses
+- No more long pauses in the middle of a thought
+
+1.9 | 2026-12-30 | Better Russian
+- He says Russian words like a native
+
+1.8 | 2026-12-30 | Better swearing
+- He swears like he means it
+
+1.7 | 2026-12-30 | An attitude
+- A gruff uncle, a clean version of him, or plain and cheerful
+- A fur hat for the monster
+
+1.6 | 2026-12-30 | A stronger accent
+- His accent sticks, and there's a listening test to pick the best one
+
+1.5 | 2026-12-30 | Voice samples
+- Hear the voices side by side
+
+1.4 | 2026-12-30 | Accents
+- Accents, and a deeper voice
+
+1.3 | 2026-12-29 | Naps
+- He stops listening after 4 quiet seconds
+- The faces nap, and the monster plays peekaboo
+
+1.2 | 2026-12-29 | New faces
+- Little TV, baby, and monster
+
+1.1 | 2026-12-29 | Voice commands
+- Change the volume and voice, put him to sleep, update him, or turn him off by asking
+- An update that fails undoes itself
+
+1.0 | 2026-12-29 | The first version
+- The wake phrase, staying on, and pictures while you talk

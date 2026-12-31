@@ -355,7 +355,7 @@ const FIND = {
 const brief = {
   wifi: () => ({ phone: "Phone hotspot", wire: "Cable", setup: "Setup network", none: "Not connected", wifi: "Connected" })[S.net] || "", voice: () => S.settings.voice, personality: () => ({ spicy: "Spicy", clean: "Clean", none: "Cheerful" })[S.settings.attitude],
   face: () => ({ carpet: "Carpet", tv: "Little TV", baby: "Baby", classic: "Green eyes", monster: S.settings.hat === "ushanka" ? "Uncle" : "Monster" })[S.settings.face], google: () => `${S.used} of ${S.settings.daily_limit}`, history: () => S.settings.history === "yes" ? "On" : "Off",
-  devices: () => String(M.phones.length), update: () => M.updates.new.length ? "Available" : "", listening: () => S.settings.wake === "yes" ? "" : "Wake phrase off"
+  devices: () => String(M.phones.length), update: () => M.updates.new.length ? `${M.updates.new[0].v} available` : M.updates.mine, listening: () => S.settings.wake === "yes" ? "" : "Wake phrase off"
 };
 const pageRow = id => row(PAGES[id][0], { href: "#" + id, lead: chip(PAGES[id][1], PAGES[id][2]), value: brief[id]?.() || null, more: true });
 
@@ -430,18 +430,28 @@ function connectionsPage() {
 }
 
 function updatePage() {
-  const u = M.updates, news = h(".rows"), prog = h("p.foot", { role: "status" });
-  const show = () => news.replaceChildren(h(".stack", {}, h("strong", {}, u.new.length ? "An update is available" : u.known ? `${names} is up to date` : "Get the newest version once, and he'll keep track after that"), u.new.length ? h("ul.small.soft", {}, u.new.slice(0, 8).map(x => h("li", {}, x.what))) : null),
-    action(u.new.length || !u.known ? "Update now" : "Install it again", press(async () => { await tell("update"); watch(); }, "Updating. He'll be back in a minute or two.")), action("Check for updates", press(async () => { Object.assign(u, await tell("check_updates")); show(); }, "Checked")));
+  const u = M.updates, news = h(".page"), prog = h("p.foot", { role: "status" });
+  const day = d => new Date(d + "T12:00").toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+  const entry = (x, when) => h(".stack", {}, h(".top", {}, h("strong", {}, x.title), h("span.soft.num", {}, x.v)), h("ul.notes", {}, x.notes.map(t => h("li", {}, t))), when && h("span.small.soft", {}, when));
+  const show = () => {
+    const got = u.past.filter(x => u.got.includes(x.v)), old = u.past.filter(x => !u.got.includes(x.v)), older = h("");
+    news.replaceChildren(
+      h("section.group", {}, h(".rows", {}, row(u.new.length ? "An update is available" : u.checked ? `${names} is up to date` : "Checking for updates…", { note: u.mine ? `Version ${u.mine}` + (u.at ? `, installed ${when(u.at)}` : "") : null, value: u.new.length ? u.new[0].v : null }),
+        u.new.map(x => entry(x)), action(u.new.length ? "Update now" : "Install it again", press(async () => { await tell("update"); watch(); }, "Updating. He'll be back in a minute or two.")),
+        action("Check for updates", press(async () => { Object.assign(u, await tell("check_updates")); show(); }, () => u.new.length ? "There's an update" : "You have the newest version"))), prog),
+      group("What's new", "You can also ask him, “What's new?”", got.map(x => entry(x))),
+      old.length ? h("section.group", {}, h("h2", {}, "Past updates"), h(".rows", {}, older, action(`Show ${plural(old.length, "past update")}`, e => { older.replaceChildren(...old.map(x => entry(x, x.at ? "Installed " + when(x.at) : "From " + day(x.date)))); e.currentTarget.remove(); }))) : "");
+  };
   show();
+  tell("check_updates").then(x => { Object.assign(u, x); show(); }, e => { const t = $(".r .t span", news); if (!u.checked && t) t.textContent = e.message; });
   const watch = async () => {
     for (let i = 0; i < 150; i++) {
-      try { const x = await api("update"); prog.textContent = (x.log.at(-1) || "Starting").replace(/^== /, ""); if (!x.going && i > 3) { prog.textContent = x.result || prog.textContent; M = await api("more"); Object.assign(u, M.updates); show(); await refresh(); return; } }
+      try { const x = await api("update"); prog.textContent = (x.log.at(-1) || "Starting").replace(/^== /, ""); if (!x.going && i > 3) { M = await api("more"); Object.assign(u, M.updates); show(); prog.textContent = x.result || ""; await refresh(); return; } }
       catch { prog.textContent = "Restarting. This page will come back by itself."; }
       await new Promise(r => setTimeout(r, 2000));
     }
   };
-  return [h(".page", {}, h("section.group", {}, news, prog), group(null, "It checks at 4 in the morning. If a new version doesn't start, he goes back to the old one.", toggle("auto_update", "Update automatically")))];
+  return [news, h(".page", { style: "margin-top:26px" }, group(null, "It checks at 4 in the morning. If a new version doesn't start, he goes back to the old one.", toggle("auto_update", "Update automatically")))];
 }
 
 function healthPage() {

@@ -32,6 +32,10 @@ Your Google key is kept only on the Pi, in `~/.config/pocket-tv/key`. Settings a
 
 `respeaker-2mic-v2_0-overlay.dts` is from [Seeed Studio](https://github.com/Seeed-Studio/seeed-linux-dtoverlays) (MIT). The wake phrase uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0).
 
+## What's new
+
+`changes.txt` lists what each version changed. Ask him "what's new," or look under Software update in the app.
+
 ## The app
 
 Open **http://pockettv.local** on any phone or computer on the same Wi-Fi. The first time, type the code from his screen. On an iPhone,

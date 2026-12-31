@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import record, speed
+import changes, record, speed
 HOME = Path.home() / ".config/pocket-tv"
 REPO = "L8rMr/pocket-tv"
 NET = Path("/usr/local/sbin/pocket-tv-net")
@@ -297,26 +297,34 @@ def connect(q):
 
 # ---- updates
 class News:
-    at, list = 0.0, None
+    at, tried, list = 0.0, 0.0, None
+
+
+def quietly(job):
+    try:
+        job()
+    except Exception:
+        pass
 
 
 def updates(fresh=False):
+    """His version, what's in it, and anything newer on GitHub."""
     import outside as link
-    if fresh or News.list is None or time.time() - News.at > 1800:
-        if fresh and time.time() - News.at < 20 and News.list is not None:
-            fresh = False
-        else:
-            try:
-                got = json.loads(link.fetch(f"https://api.github.com/repos/{REPO}/commits?per_page=30"))
-                News.list = [{"id": x["sha"], "what": x["commit"]["message"].split("\n")[0][:120], "at": x["commit"]["committer"]["date"]} for x in got]
-                News.at = time.time()
-            except Exception:
-                if fresh:
-                    raise Oops("Couldn't reach GitHub. Check the internet.")
-    mine = read_text(HOME / "version")
-    ids = [x["id"] for x in News.list or []]
-    n = ids.index(mine) if mine in ids else None
-    return {"mine": mine[:7], "known": n is not None, "new": (News.list or [])[:n] if n is not None else [], "recent": (News.list or [])[n or 0:][:8], "checked": int(News.at)}
+
+    def check():
+        News.list, News.at = changes.latest(link.fetch), time.time()
+    if fresh and time.time() - News.at > 10:
+        try:
+            check()
+        except Exception:
+            raise Oops("Couldn't reach GitHub. Check the internet.")
+    elif time.time() - News.at > 1800 and time.time() - News.tried > 60:
+        News.tried = time.time()                # on the side, so the app never waits for GitHub
+        threading.Thread(target=quietly, args=(check,), daemon=True).start()
+    have, had = changes.mine(), changes.installs()
+    when = {x["v"]: x["at"] for x in had}
+    return {"mine": have[0]["v"] if have else "", "at": had[-1]["at"] if had else 0, "new": changes.newer(News.list or [], have), "got": [x["v"] for x in changes.just_got()] if have else [],
+            "past": [{**x, "at": when.get(x["v"], 0)} for x in have], "checked": int(News.at)}
 
 
 def read_text(path):

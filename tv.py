@@ -12,7 +12,9 @@ from pathlib import Path
 import speed
 from google import genai
 from google.genai import types
+import changes
 from link import HOME, Link, write_json
+from outside import fetch
 from overlap import Overlap
 from record import Recorder
 from PIL import Image
@@ -147,6 +149,8 @@ def tools(more=(), search=False):
               "network": S(type=T.STRING, description="'phone' for their hotspot, 'home' for the strongest known Wi-Fi, or the exact name of a known network.")})),
         F(name="go_to_sleep", description="Stop listening until they say your name again. For 'go to sleep', 'stop listening', or 'that's all'."),
         F(name="update_software", description="Get the newest version of your own software. Restarts you."),
+        F(name="whats_new", description="See which version of your software you have, when it was installed, what your updates changed, and if there's a newer one. "
+          "For 'what's new', 'what did the update do', 'what version are you', or 'are you up to date'. Never guess about your updates: look here."),
         F(name="turn_off", description="Shut the whole TV down. Someone has to unplug it and plug it back in to start it again."),
         *more,
     ])] + ([types.Tool(google_search=types.GoogleSearch())] if search else [])
@@ -988,15 +992,16 @@ class TV:
         if name == "wifi":
             return await self.wifi(args)
         if name == "go_to_sleep":
-            async def sleep():
-                self.live = False
-            self.later(sleep, 6)
-            return "OK. Say a very short goodbye."
+            if self.live:
+                self.live, self.skip_old, self.skip_since = False, True, time.monotonic()     # right away, with no goodbye
+            return "Done. You've stopped listening. Say nothing."
         if name == "update_software":
             if self.needs_yes(name):
                 return "Not started. Ask them: are you sure? Call this again only after they say yes."
             self.later(self.start_update)
             return "Starting after this sentence. Say you'll be back in about a minute."
+        if name == "whats_new":
+            return await asyncio.to_thread(changes.about, fetch) + " Answer only what they asked, in a sentence or two, in your own style."
         if name == "turn_off":
             if self.needs_yes(name):
                 return "Not turned off. Ask them: are you sure? Say they'd have to unplug you and plug you back in. Call this again only after they say yes."
@@ -1063,6 +1068,7 @@ class TV:
         except OSError:
             return
         say_log("   Update:", news)
+        more = " What it changed: " + " ".join(map(changes.say, changes.just_got()[:3])) if "worked" in news else ""
         if self.live or self.busy.locked() or self.answering or self.speaker:
             return
         async with self.busy:
@@ -1071,7 +1077,7 @@ class TV:
                 await self.connect()
                 self.text, self.answering = "", True
                 self.watch = asyncio.create_task(self.wait_for_answer())
-                await self.session.send_realtime_input(text=f"(From your own software, not a person.) Tell them this in one short, cheerful sentence: {news}")
+                await self.session.send_realtime_input(text=f"(From your own software, not a person.) Tell them this in one or two short, cheerful sentences: {news}{more}")
             except Exception as e:
                 say_log("   Couldn't say it out loud:", repr(e)[:120])
                 self.answering = False
@@ -1252,6 +1258,14 @@ class TV:
                     continue
                 pcm = early.pop(0) if early else await mic.read()
                 now = time.monotonic()
+                named = False
+                if self.wake and mic.q.qsize() < 5:     # his name, and "stop listening," are caught right here, without waiting for Google
+                    if talking != (self.mood == "talk"):
+                        self.wake.fresh()
+                    named = await asyncio.to_thread(self.wake.heard, pcm)
+                    if getattr(self.wake, "stop", False):
+                        say_log("   You said to stop listening, so he stopped.")
+                        break
                 if self.skip_old and now - self.skip_since > 10:
                     self.skip_old = False
                 if self.mood == "talk":     # don't let it hear itself through the speaker
@@ -1260,13 +1274,8 @@ class TV:
                     how = self.cfg.get("interrupt", "voice")
                     stranger = how == "voice" and self.over.hear(pcm, now)
                     recent.append(self.over.last_clean if how == "voice" else pcm)
-                    named = False
-                    if how != "no" and self.wake and mic.q.qsize() < 5:
-                        if not talking:
-                            self.wake.fresh()
-                        named = await asyncio.to_thread(self.wake.heard, pcm)
                     talking = True
-                    if named:
+                    if named and how != "no":
                         say_log("   You said his name, so he stopped.")
                         await self.cut_in()
                         quiet_until, spoken = 0, 3
@@ -1299,7 +1308,8 @@ class TV:
         except Exception as e:
             problem = e
         finally:
-            self.live = False
+            self.live, self.mood = False, "idle"
+            await self.shut_up()                # quiet first, and then the rest
             if line:                            # it never got used
                 line.cancel()
                 await asyncio.gather(line, return_exceptions=True)
@@ -1309,8 +1319,8 @@ class TV:
                 await asyncio.gather(pics, return_exceptions=True)
             if opened:
                 await mic.close()
-            await self.shut_up()
             await self.hang_up()
+            self.skip_old = False
             await self.camera_off("chat")
             self.mood, self.level, self.text = "idle", 0.0, ""
             if problem:
@@ -1553,6 +1563,7 @@ async def main():
     eyes = asyncio.create_task(asyncio.to_thread(tv.camera.load))
     print("Ready. Hold the button and ask, or tap it once to stay on.", flush=True)
     ready_at = speed.since_power()
+    changes.started()
     say_log(f"His face was up {face_at:.0f} seconds after the power came on, and he was ready at {ready_at:.0f}.")
     speed.started(face_at, ready_at)
     try:
