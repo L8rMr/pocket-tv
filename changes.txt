@@ -1,3 +1,11 @@
+1.20 | 2026-12-31 | An assistant that looks after the Pi
+- Ask him to check, fix, clean up, install, or set up anything on the Pi, like "how hot are you running?" or "free up some space"
+- Looking never needs your OK, but every change shows on his screen and waits for you to hold his button
+- Jobs in the app show each step, and most changes can be undone
+- It uses Claude, needs its own key, and stops at a daily spending limit you set
+- He can take a picture every so often, like every minute for an hour
+- pockettv.local keeps working after he switches networks
+
 1.19 | 2026-12-31 | He knows his own updates, and stops on command
 - Ask him what's new, which version he has, or if there's an update
 - After an update, he tells you what changed

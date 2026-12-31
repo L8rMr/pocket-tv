@@ -154,6 +154,9 @@ def do(q):
         write(SETUP, name_ok(q.get("name")), pass_ok(q.get("password")), "mode=ap\nband=bg\nchannel=6\n", "proto=rsn;\npairwise=ccmp;\n\n[ipv4]\nmethod=shared\naddress1=10.42.0.1/24\n\n[ipv6]\nmethod=disabled\n")
         nm("--wait", "30", "connection", "up", "id", SETUP)
         return {}
+    if what == "name":              # takes his own name back, after the network thought someone else had it
+        subprocess.run(["/usr/bin/systemctl", "restart", "avahi-daemon"], timeout=60, capture_output=True)
+        return {}
     if what == "setup_off":
         nm("connection", "down", "id", SETUP, must=False)
         nm("device", "set", WLAN, "autoconnect", "yes", must=False)

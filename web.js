@@ -17,6 +17,7 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 const PATHS = {
+  wand: "M5 19 15.5 8.5M13.5 6.5l4 4M18 3v3M16.5 4.5h3M20 12v2M19 13h2M9 4v2M8 5h2",
   home: "M4 11 12 4l8 7M6 9.5V20h12V9.5M10 20v-5h4v5", film: "M4 6h11v12H4zM15 10.5 20 7.5v9l-5-3", settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4M8 14.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4",
   mic: "M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3", stop: "M7 7h10v10H7z", camera: "M3.5 8h4l1.5-2.5h6L16.5 8h4v11h-17zM12 10a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6", eye: "M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12M12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6",
   rec: "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", wifi: "M2.8 9.5a13 13 0 0 1 18.4 0M6 13a8.5 8.5 0 0 1 12 0M9.2 16.3a4 4 0 0 1 5.6 0M12 19.5v.1", voice: "M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3", face: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17M9 9.5v1M15 9.5v1M8.5 14.5c1.8 2 5.2 2 7 0",
@@ -190,6 +191,7 @@ function patch() {
   if (el && el.dataset.was !== list) drawAlarms(el, list);
   const used = $("#used .v"); if (used) used.textContent = `${S.used} of ${S.settings.daily_limit}`;
   const ws = $("#wakestate"); if (ws) { const w = S.on ? S.him.wake || "loading" : "off", t = { on: "Listening now", loading: "Loading", broken: "Not working. See the log in Health and tests.", deaf: "Can't hear the mic" }[w] || "Off"; if (ws.dataset.was !== t) { ws.dataset.was = t; ws.replaceChildren(row("Status", { end: h("span." + (w === "on" ? "ok" : w === "broken" || w === "deaf" ? "no" : "soft"), {}, t) }), ...(w === "on" ? [row("What his mic hears", { note: "Talk near him, and this should jump", end: h("span.soft.num#level") })] : [])); } const lv = $("#level"); if (lv) lv.textContent = `${S.him.mic ?? 0} of 100`; }
+  const sp = $("#spent .v"); if (sp) sp.textContent = `${((S.him.helper?.spent || 0) * 100).toFixed(2)} cents`;
   const me = $("#mestate"); if (me) me.textContent = a;
   if (route === "recordings" && patch.rec !== JSON.stringify([rec.on, rec.making])) { if (patch.rec) loadClips(); patch.rec = JSON.stringify([rec.on, rec.making]); }
 }
@@ -313,6 +315,7 @@ const PAGES = {
     group("Hardware", null, select("camera_kind", "Camera type", [["night", "Night vision"], ["normal", "Normal"]], "A camera that sees in the dark looks purple on Normal"), select("camera_rotation", "Rotate camera", [["0", "None"], ["90", "90°"], ["180", "180°"], ["270", "270°"]]), toggle("flip_screen", "Screen is upside down")))]],
 
   connections: ["Connections", "link", "teal", connectionsPage],
+  assistant: ["Assistant", "wand", "purple", assistantPage],
   history: ["Chat history", "chat", "green", () => {
     const list = h(".rows");
     const show = async () => {
@@ -347,12 +350,13 @@ const PAGES = {
       group("Raspberry Pi", "After a shutdown, unplug the Pi and plug it back in to start it again.", action("Restart the Pi", sure("reboot", "Restart the Pi?", "It takes about 2 minutes.", "Restart", "Restarting the Pi")), danger("Shut down", sure("poweroff", "Shut down the Pi?", "To turn it back on, you'll have to unplug it and plug it back in.", "Shut down", "Shutting down. Wait 20 seconds before you unplug it."))))];
   }]
 };
-const SECTIONS = [["wifi", "connections"], ["voice", "personality", "face", "listening", "camera"], ["google", "history", "devices"], ["update", "health", "backup", "power"]];
+const SECTIONS = [["assistant", "wifi", "connections"], ["voice", "personality", "face", "listening", "camera"], ["google", "history", "devices"], ["update", "health", "backup", "power"]];
 const FIND = {
-  wifi: "network internet hotspot phone password setup", connections: "weather calendar home assistant lights shortcuts webhook", voice: "accent volume depth deeper pause sound", personality: "name attitude swearing kids notes remember", face: "monster carpet hat smoking captions words sleep nap",
+  assistant: "claude key full control pi fix install jobs undo hardware parts root",  wifi: "network internet hotspot phone password setup", connections: "weather calendar home assistant lights shortcuts webhook", voice: "accent volume depth deeper pause sound", personality: "name attitude swearing kids notes remember", face: "monster carpet hat smoking captions words sleep nap",
   listening: "wake phrase interrupt mic answer speed", camera: "viewfinder mirror rotate screen flip upside", google: "key limit questions models web search cost", history: "chats record erase", devices: "phones remove access", update: "version new automatic", health: "test speaker mic check log temperature storage speed", backup: "restore download", power: "restart shut down off"
 };
 const brief = {
+  assistant: () => S.him.helper?.asking ? "Needs you" : S.him.helper?.busy ? "Working" : S.claude_key ? "" : "Needs a key",
   wifi: () => ({ phone: "Phone hotspot", wire: "Cable", setup: "Setup network", none: "Not connected", wifi: "Connected" })[S.net] || "", voice: () => S.settings.voice, personality: () => ({ spicy: "Spicy", clean: "Clean", none: "Cheerful" })[S.settings.attitude],
   face: () => ({ carpet: "Carpet", tv: "Little TV", baby: "Baby", classic: "Green eyes", monster: S.settings.hat === "ushanka" ? "Uncle" : "Monster" })[S.settings.face], google: () => `${S.used} of ${S.settings.daily_limit}`, history: () => S.settings.history === "yes" ? "On" : "Off",
   devices: () => String(M.phones.length), update: () => M.updates.new.length ? `${M.updates.new[0].v} available` : M.updates.mine, listening: () => S.settings.wake === "yes" ? "" : "Wake phrase off"
@@ -399,6 +403,45 @@ function wifiPage() {
     group(null, "If he finds nothing for 2 minutes, his screen shows a network called Poopsik and its password. Join it with your phone, then add a network here. You can also say “switch to my phone's hotspot.”", toggle("setup_wifi", "Make his own network when he's lost")));
   return [page];
 }
+
+function assistantPage() {
+  const jobs = h("section.group"), now = h("section.group"), parts = h("section.group"), ask = what => tell("helper", what);
+  const NAMES = { look: "Looked", hardware: "Read the parts", change: "Change", write_file: "Saved a file" };
+  let was = "", open = new Set();
+  const step = s => h(".step", {}, h("strong", {}, s.title || NAMES[s.kind] || s.kind), h("span." + (s.approved === false || !s.good ? "no" : "soft") + ".small", {}, s.undone ? "Undone" : s.approved === false ? "Not allowed" : s.approved == null && s.title ? "Waiting" : s.good ? "" : "Didn't work"),
+    s.command && h("pre", {}, s.command), s.output && h("details", {}, h("summary", {}, "Result"), h("pre", {}, s.output)),
+    s.undo && h("button.textbtn", { type: "button", onclick: press(async () => { toast("Hold his button to allow it"); await ask({ what: "undo", id: s.id }); await load(); }, "Undone") }, "Undo this"));
+  const show = o => {
+    const key = JSON.stringify([o.jobs, o.asking, o.busy]); if (key === was) return; was = key;
+    now.replaceChildren(...(o.asking ? [h("h2", {}, "He's asking"), h(".rows", {}, h(".stack", {}, h("strong", {}, o.asking.title), h("pre", {}, o.asking.detail), h("p", {}, "Hold his button for 2 seconds to allow it, or tap it to say no. It can't be allowed from here, so nobody can do it from far away."))), h(".rows", {}, danger("Call it off", press(async () => show(await ask({ what: "stop" }))))) ]
+      : o.busy ? [h("h2", {}, "Working on"), h(".rows", {}, spare(o.busy), danger("Stop", press(async () => show(await ask({ what: "stop" })), "Stopped")))] : []));
+    now.hidden = !o.asking && !o.busy;
+    jobs.replaceChildren(h("h2", {}, "Jobs"), h(".rows", {}, o.jobs.length ? o.jobs.map(j => {
+      const box = h(".stack", {}, h("button.top", { type: "button", "aria-expanded": String(open.has(j.id)), onclick: () => { open.has(j.id) ? open.delete(j.id) : open.add(j.id); was = ""; show(o); } }, h("span", {}, j.task), h("span.soft.small.num", {}, ago(j.at))), h("p.soft", {}, j.answer || "Working…"));
+      if (open.has(j.id)) box.append(h(".steps2", {}, j.steps.length ? j.steps.map(step) : h("p.small.soft", {}, "No steps")), h("p.small.soft", {}, `Took ${plural(j.took || 0, "second")}, and cost ${(j.usd * 100).toFixed(2)} cents`));
+      return box;
+    }) : spare("Nothing yet")));
+  };
+  const load = async () => show(await ask({ what: "list" }));
+  const tick = async () => { if (route !== "assistant" || !jobs.isConnected) return; try { await load(); } catch (e) { if (!was) jobs.replaceChildren(h(".rows", {}, spare(e.message))); } setTimeout(tick, 2000); };
+  setTimeout(tick, 0);
+  const box = h("textarea.in", { rows: 1, maxLength: 1500, placeholder: "How hot is he running?", "aria-label": "Ask the assistant" });
+  const form = h("form.composer", { onsubmit: press(async () => { if (!box.value.trim()) return false; show(await ask({ what: "ask", task: box.value })); box.value = ""; }) }, box, h("button.send", { type: "submit", "aria-label": "Send" }, icon("up")));
+  box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+  const why = S.him.helper?.ready;
+  return [h(".page", {},
+    h("p.foot", { style: "padding:0 4px" }, `Claude looks after the Pi itself. Ask here, or tell ${names} what you want. Looking around never needs your OK. Every change waits for you to hold his button.`),
+    S.claude_key ? group(null, S.on && why ? why : null, form) : group(null, "Make one at platform.claude.com, under API keys. It's billed separately from your Claude plan. It stays on the Pi.", action("Add a Claude key", addKey)),
+    now, jobs,
+    h("section.group", {}, h("h2", {}, "Hardware"), parts, h(".rows", {}, action("Check every part", press(async () => { const o = await ask({ what: "hardware" }); parts.replaceChildren(h(".rows", {}, Object.entries(o.parts).map(([k, v]) => h("details.stack", {}, h("summary", {}, k[0].toUpperCase() + k.slice(1)), h("pre", {}, v))))); }), { note: "Free, and it doesn't use Claude" }))),
+    group("Settings", `It stops at the daily limit. Claude sees what the assistant looks at, but saved keys, passwords, chats, and recordings are hidden from it.`, toggle("helper", "Use the assistant"), (() => { const r = row("Used today", { value: "" }); r.id = "spent"; return r; })(), range("helper_cents", "Daily limit", 5, 300, 5, v => v < 100 ? `${v} cents` : `$${(v / 100).toFixed(2)}`),
+      select("helper_model", "Claude model", [["claude-haiku-5-5", "Haiku, cheapest"], ["claude-sonnet-5-6", "Sonnet, smarter"]]), S.claude_key && action("Replace the Claude key", addKey), S.claude_key && danger("Remove the Claude key", press(async () => { if (!await sheet({ title: "Remove the Claude key?", say: "The assistant stops working until you add one.", go: "Remove", bad: true })) return false; await tell("claude_key", { key: "" }); S.claude_key = false; draw(); }, "Removed"))))];
+}
+const addKey = press(async () => {
+  const f = await sheet({ title: "Claude key", say: "Only do this on your own Wi-Fi.", body: h(".rows", {}, field("Key", { name: "key", type: "password", required: true, placeholder: "sk-ant-…" })) });
+  if (!f) return false;
+  await tell("claude_key", { key: val(f, "key") }); await refresh(); draw();
+}, "Saved");
 
 function connectionsPage() {
   const c = M.connectors, set = out => { M.connectors = out.connectors; draw(); if (out.said) toast(out.said); }, con = more => tell("connect", more);

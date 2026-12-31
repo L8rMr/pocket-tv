@@ -168,6 +168,31 @@ class Recorder:
             if name != self.name:
                 await self.make(name)
 
+    timer = None
+
+    def series(self, every, many):
+        """A picture every so often. His camera is only on for a moment each time."""
+        self.stop_series()
+
+        async def go():
+            for i in range(many):
+                at = time.monotonic()
+                try:
+                    await self.picture()
+                except Exception as e:
+                    print("   Missed a picture:", repr(e)[:120], flush=True)
+                    if "full" in str(e):
+                        return
+                if i < many - 1:
+                    await asyncio.sleep(max(1, every * 60 - (time.monotonic() - at)))
+        self.timer = asyncio.create_task(go())
+
+    def stop_series(self):
+        was = bool(self.timer and not self.timer.done())
+        if was:
+            self.timer.cancel()
+        return was
+
     async def picture(self):
         """One picture, kept on the card."""
         if free_gb(self.folder) < KEEP_FREE:

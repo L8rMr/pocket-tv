@@ -85,14 +85,15 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
   cat > "$TMP/rule" <<RULE
-$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update, /usr/local/sbin/pocket-tv-net ""
+$me ALL=(root) NOPASSWD: $ctl restart pocket-tv, $ctl start pocket-tv, $ctl stop pocket-tv, $ctl restart pocket-tv-web, $ctl reboot, $ctl poweroff, $ctl start --no-block pocket-tv-update, /usr/local/sbin/pocket-tv-net "", /usr/local/sbin/pocket-tv-root ""
 RULE
-  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/mainunit" "$TMP/rule" "$TMP/new/nethelper.py" | sha256sum)"
-  if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ] && [ -x /usr/local/sbin/pocket-tv-net ] && command -v ffmpeg >/dev/null; then return; fi
+  local want; want="$(cat "$TMP/unit" "$TMP/webunit" "$TMP/mainunit" "$TMP/rule" "$TMP/new/nethelper.py" "$TMP/new/roothelper.py" | sha256sum)"
+  if [ "$(cat "$CONF/allowed" 2>/dev/null || true)" = "$want" ] && [ -L /usr/local/bin/tv-update ] && [ -x /usr/local/sbin/pocket-tv-net ] && [ -x /usr/local/sbin/pocket-tv-root ] && command -v ffmpeg >/dev/null; then return; fi
   if [ "$AUTO" = 1 ]; then news "This update needs you to type tv-update on the Pi once."; say "Run tv-update by hand once."; exit 1; fi
-  say "Letting it update, restart, and turn off by voice, adding the web app and the Wi-Fi switcher, and making him start sooner. This may ask for your Pi password."
+  say "Letting it update, restart, and turn off by voice, adding the web app and the Wi-Fi switcher, making him start sooner, and adding the assistant. This may ask for your Pi password."
   sudo visudo -cqf "$TMP/rule"
   sudo install -m 755 -o root -g root "$TMP/new/nethelper.py" /usr/local/sbin/pocket-tv-net
+  sudo install -m 755 -o root -g root "$TMP/new/roothelper.py" /usr/local/sbin/pocket-tv-root
   # His own setup network hands out addresses with this. Without it, everything else still works
   if [ ! -x /usr/sbin/dnsmasq ]; then sudo apt-get install -y -qq dnsmasq-base >/dev/null || say "Couldn't add dnsmasq-base, so he can't make his own network yet."; fi
   if ! command -v ffmpeg >/dev/null; then say "Adding ffmpeg, so he can save recordings. This can take a few minutes."; sudo apt-get install -y -qq ffmpeg >/dev/null || say "Couldn't add ffmpeg, so video recording is off for now."; fi
@@ -105,6 +106,8 @@ RULE
   sudo systemctl enable -q pocket-tv-web
   [ -f "$CONF/slow-start" ] || faster_start
   printf '%s\n' "$want" > "$CONF/allowed"
+  # The assistant may only look around if the Pi passes this: no changes, no internet, and no keys or passwords from in there
+  if echo '{"do": "check"}' | sudo -n /usr/local/sbin/pocket-tv-root 2>/dev/null | grep -q '"good": true'; then say "The assistant's safety check passed."; else say "The assistant's safety check didn't pass, so it can't look around yet. Everything else works."; fi
 }
 
 starts() {      # restarts it, and checks that it gets going and stays up

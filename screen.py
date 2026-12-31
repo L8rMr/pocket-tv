@@ -781,6 +781,16 @@ def card(kind, words):
             d.rectangle((i * W // 7, 0, (i + 1) * W // 7 - 1, H - 25), fill=c)
         d.text((W // 2, H - 12), "White on the left", font=font(12), fill=(255, 252, 226), anchor="mm")
         return img
+    if kind == "ask":                       # words is what he wants to do, and how far the button has been held, from 0 to 1
+        what, held = words
+        d.text((W // 2, 13), "May I?", font=font(15), fill=(196, 214, 66), anchor="mm")
+        for i, line in enumerate(wrap(what, 21)[:4]):
+            d.text((W // 2, 34 + i * 15), line, font=font(12), fill=(255, 252, 226), anchor="mm")
+        d.rounded_rectangle((14, 94, W - 15, 104), 5, fill=(80, 58, 92))
+        if held > 0.03:
+            d.rounded_rectangle((14, 94, 14 + round((W - 29) * min(1, held)), 104), 5, fill=(196, 214, 66))
+        d.text((W // 2, 116), "Hold: yes    Tap: no", font=font(12), fill=(190, 172, 208), anchor="mm")
+        return img
     if kind.startswith("net-"):
         def line(y, text, size, color=(255, 252, 226)):
             f = font(size)

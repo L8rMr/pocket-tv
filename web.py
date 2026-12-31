@@ -26,7 +26,7 @@ RULES = {
     "attitude": ("none", "clean", "spicy"), "face": ("tv", "baby", "monster", "carpet", "classic"), "hat": ("none", "ushanka"), "smoking": YESNO, "volume": (10, 100),
     "live_minutes": (1, 60), "wake": YESNO, "listen_seconds": (2, 30), "wake_level": ("low", "normal", "high"), "reply_speed": ("patient", "normal", "quick"), "interrupt": ("voice", "name", "no"), "daily_limit": (5, 1000),
     "camera_kind": ("night", "normal"), "camera_rotation": ("0", "90", "180", "270"), "flip_screen": YESNO, "viewfinder_minutes": (1, 30), "record_minutes": (1, 60), "mirror": YESNO, "nap_minutes": (1, 60), "captions": YESNO, "clean_from": CLOCK, "clean_to": CLOCK,
-    "web_search": YESNO, "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
+    "web_search": YESNO, "helper": YESNO, "helper_cents": (5, 500), "helper_model": ("claude-haiku-5-5", "claude-sonnet-5-6"), "setup_wifi": YESNO, "history": YESNO, "auto_update": YESNO, "accent_lock": YESNO, "longest_pause": (0.0, 2.0),
     "models": re.compile(r"gemini-[a-z0-9.\-]+(, ?gemini-[a-z0-9.\-]+){0,5}")}
 LOCK = threading.RLock()
 
@@ -451,7 +451,7 @@ class Net:
             except Exception as e:
                 print("Wi-Fi:", repr(e)[:200], flush=True)
                 cls.note = "That didn't work. Try again."
-            cls.moved, cls.at, cls.busy, cls.gone = time.time(), 0.0, False, None
+            cls.moved, cls.at, cls.busy, cls.gone, cls.named = time.time(), 0.0, False, None, time.time() - 270
             here = cls.look(0)
             if cls.note:
                 cls.show("bad", cls.note, 12)
@@ -487,6 +487,22 @@ class Net:
             socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=8).close()
         except OSError:
             pass
+
+    named = 0.0
+
+    @classmethod
+    def check_name(cls, now):
+        """The Pi adds -2 to its name if it thinks someone else on the network has it. Usually that was him, a moment ago, on another network."""
+        if now - cls.named < 300:
+            return
+        cls.named = now
+        try:
+            said = re.search(r'"([^"]+)"', run("busctl", "--system", "call", "org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", "GetHostName", timeout=8)[1])
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if said and said[1].lower() != socket.gethostname().lower():
+            print(f"The network calls him {said[1]}, so he's taking his own name back.", flush=True)
+            net_root("name")
 
     @classmethod
     def tick(cls, now):
@@ -559,6 +575,8 @@ class Net:
                 cls.asked_out_loud()
             try:
                 cls.tick(time.time())
+                if NET.exists() and not cls.busy:
+                    cls.check_name(time.time())
             except Exception as e:
                 print("Wi-Fi check:", repr(e)[:200], flush=True)
 
@@ -641,7 +659,7 @@ def state():
         except Oops:
             him = {"mood": "starting"}
     return {"on": on, "him": him, "settings": s, "used": today.get("n", 0) if today.get("day") == str(datetime.date.today()) else 0, "pi": pi(), "speed": speed.shown(),
-            "key": (HOME / "key").exists(), "net": Net.look()["kind"], "now": time.time()}
+            "key": (HOME / "key").exists(), "claude_key": (HOME / "claude-key").exists(), "net": Net.look()["kind"], "now": time.time()}
 
 
 def alarms():
@@ -766,6 +784,17 @@ def do(q, me):
         if active("pocket-tv"):
             root("restart", "pocket-tv")
         return
+    if what == "claude_key":
+        k = str(q.get("key", "")).strip()
+        if k and not re.fullmatch(r"sk-ant-[\w\-]{20,300}", k):
+            raise Oops("That doesn't look like a Claude key. It starts with sk-ant-.")
+        if k:
+            write_private(HOME / "claude-key", k)
+        else:
+            (HOME / "claude-key").unlink(missing_ok=True)
+        return
+    if what == "helper":
+        return ask("helper", what=str(q.get("what", "list")), task=str(q.get("task", ""))[:2000], id=str(q.get("id", "")), timeout=220)
     if what == "clear_history":
         (HOME / "history.jsonl").unlink(missing_ok=True)
         return
@@ -876,6 +905,7 @@ class Page(BaseHTTPRequestHandler):
         """Only answers to its own names, so another website can't pretend to be it."""
         host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]").lower().rstrip(".")
         name = socket.gethostname().lower()
+        host = re.sub(rf"^{re.escape(name)}-\d+\.local$", name + ".local", host)      # what the network calls him if it thinks his name is taken
         return bool(re.fullmatch(r"[\d.]+|[0-9a-f:]+", host)) or host in ("localhost", name, name + ".local", name + ".lan", name + ".home") or (
             host.startswith(name + ".") and host.endswith(".ts.net"))
 

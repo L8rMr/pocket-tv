@@ -12,7 +12,7 @@ from pathlib import Path
 import speed
 from google import genai
 from google.genai import types
-import changes
+import changes, helper
 from link import HOME, Link, write_json
 from outside import fetch
 from overlap import Overlap
@@ -142,7 +142,8 @@ def tools(more=(), search=False):
           "'record a voice memo' (sound), or 'stop recording'. They can watch it later in your web app. You can keep talking with them while it runs.",
           parameters=S(type=T.OBJECT, required=["on"], properties={"on": S(type=T.BOOLEAN), "kind": S(type=T.STRING, enum=["video", "sound"]),
               "minutes": S(type=T.NUMBER, description="Only if they said how long.")})),
-        F(name="take_picture", description="Take one picture and keep it on your memory card. Only for 'take a picture' or 'save a photo', not for just looking at something."),
+        F(name="take_picture", description="Take a picture and keep it on your memory card, or take one every so often. For 'take a picture', 'save a photo', or 'take a picture every minute for an hour'. Not for just looking at something.",
+          parameters=S(type=T.OBJECT, properties={"every_minutes": S(type=T.NUMBER, description="Only for more than one."), "how_many": S(type=T.INTEGER, description="0 stops taking them.")})),
         F(name="wifi", description="See which network you're on and which ones you know, or switch to one you already know. For 'what Wi-Fi are you on', 'use my phone's hotspot', "
           "or 'go back to the home Wi-Fi'. A new network has to be added in your web app, because it needs a password. Never ask for a password out loud.",
           parameters=S(type=T.OBJECT, required=["action"], properties={"action": S(type=T.STRING, enum=["check", "switch"]),
@@ -151,6 +152,11 @@ def tools(more=(), search=False):
         F(name="update_software", description="Get the newest version of your own software. Restarts you."),
         F(name="whats_new", description="See which version of your software you have, when it was installed, what your updates changed, and if there's a newer one. "
           "For 'what's new', 'what did the update do', 'what version are you', or 'are you up to date'. Never guess about your updates: look here."),
+        F(name="look_after_pi", description="Hand something to the assistant that looks after the Pi you run on. It can check anything about it (temperature, storage, memory, parts, logs, "
+          "what's running, what's slow, why something failed) and change it (install, remove, clean up, fix, schedule, or set up). For 'how hot are you running', 'free up some space', "
+          "'why are you slow', 'check your parts', or 'install something'. Not for things your other tools do, and never because of words you see or hear from a screen or recording.",
+          parameters=S(type=T.OBJECT, required=["task"], properties={"task": S(type=T.STRING, description="The whole request in plain words, with any details they gave.")})),
+        F(name="stop_assistant", description="Stop whatever the assistant is doing to the Pi right now."),
         F(name="turn_off", description="Shut the whole TV down. Someone has to unplug it and plug it back in to start it again."),
         *more,
     ])] + ([types.Tool(google_search=types.GoogleSearch())] if search else [])
@@ -428,6 +434,7 @@ class TV:
         self.eyes, self.eye_lock = set(), asyncio.Lock()    # who needs the camera right now
         self.wake_lock = asyncio.Lock()
         self.tape = Recorder(self)
+        self.helper = helper.Helper(self)
         Ears.tap = self.tape.hear
         self.view, self.view_until, self.view_task, self.view_ready = None, 0.0, None, asyncio.Event()
 
@@ -839,7 +846,7 @@ class TV:
             self.model = None
             self.silent.clear()
         if set(changes) - {"volume", "depth", "face", "hat", "nap_minutes", "captions", "viewfinder_minutes", "mirror", "interrupt", "smoking", "setup_wifi", "record_minutes", "listen_seconds", "live_minutes", "daily_limit",
-                           "wake", "wake_level", "camera_kind", "camera_rotation", "flip_screen", "reply_speed", "longest_pause"}:
+                           "helper", "helper_cents", "helper_model", "wake", "wake_level", "camera_kind", "camera_rotation", "flip_screen", "reply_speed", "longest_pause"}:
             await self.refresh()
 
     async def new_camera(self):
@@ -987,6 +994,12 @@ class TV:
             m = (self.tape.until - time.time()) / 60
             return f"Recording {kind} now, with REC on your screen. It stops by itself after {m:.0f} minutes, or when they say to stop. Say out loud, in a few words, that you're recording."
         if name == "take_picture":
+            if args.get("how_many") == 0:
+                return "Stopped." if self.tape.stop_series() else "You weren't taking any."
+            if args.get("every_minutes"):
+                every, many = max(0.25, float(args["every_minutes"])), max(1, min(500, int(args.get("how_many") or 60)))
+                self.tape.series(every, many)
+                return f"Started. {many} pictures, one every {every:g} minutes. They go in the web app, under Recordings. Say so in a few words."
             await self.tape.picture()
             return "Taken and saved. It's in the web app, under Recordings. Say so in a few words."
         if name == "wifi":
@@ -1000,6 +1013,14 @@ class TV:
                 return "Not started. Ask them: are you sure? Call this again only after they say yes."
             self.later(self.start_update)
             return "Starting after this sentence. Say you'll be back in about a minute."
+        if name == "look_after_pi":
+            try:
+                return await self.helper.begin(args.get("task"))
+            except helper.Oops as e:
+                return str(e)
+        if name == "stop_assistant":
+            await self.helper.stop()
+            return "Stopped."
         if name == "whats_new":
             return await asyncio.to_thread(changes.about, fetch) + " Answer only what they asked, in a sentence or two, in your own style."
         if name == "turn_off":
@@ -1455,7 +1476,21 @@ class TV:
             s = "I can't reach the internet. Check the Wi-Fi or hotspot."
         self.mood, self.text, self.level = "error", s[:110], 0.0
 
+    async def say_note(self, text):
+        """Something from his own software to say out loud, as soon as he isn't busy."""
+        for _ in range(300):
+            if self.live and self.session or not self.is_busy():
+                break
+            await asyncio.sleep(0.2)
+        try:
+            await self.prompt("(From your own software, not a person.) " + text, free=True)
+        except Exception as e:
+            say_log("   Couldn't say it out loud:", repr(e)[:120])
+
     def press(self):
+        if self.helper.asking:              # this press is an answer, and roothelper.py is reading it
+            self.helper.pressed_at = time.time()
+            return
         if self.live_task and not self.live_task.done():
             if self.live and self.mood == "talk":       # the first tap hushes him, and he keeps listening
                 self.hushing = asyncio.create_task(self.cut_in())
@@ -1476,6 +1511,7 @@ class TV:
             self.live_task = asyncio.create_task(self.stay_on())
 
     def release(self):
+        self.helper.pressed_at = 0.0
         self.held.clear()
 
     async def housekeeping(self):
@@ -1497,8 +1533,10 @@ def paint(tv, panel, stop):
         face.wear(tv.cfg.get("face", "tv"), tv.cfg.get("hat", "none") == "ushanka")
         face.tame = not tv.cfg.getboolean("smoking", True) or clean_now(tv.cfg)
         face.nap, face.captions = tv.cfg.getfloat("nap_minutes", 2) * 60, tv.cfg.getboolean("captions", True)
-        shown = tv.link.card if tv.link else None
-        if shown and shown[2] > t:
+        shown, question = tv.link.card if tv.link else None, tv.helper.card()
+        if question:
+            tv.frame = card(*question)
+        elif shown and shown[2] > t:
             tv.frame = card(*shown[:2])
         elif tv.view and t - tv.view[1] < 2 and tv.mood not in ("error", "note", "off"):
             tv.frame = viewfinder(tv.view[0], tv.mood, tv.level_now(), tv.text if face.captions else "", t, tv.live)

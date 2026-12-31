@@ -218,7 +218,7 @@ class Link:
     async def command(self, q):
         tv, do = self.tv, q.get("do")
         if do == "state":
-            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view), "rec": tv.tape.state(), "mic": round(tv.mic_level * 100),
+            return {"mood": tv.mood, "live": tv.live, "text": tv.text, "level": round(tv.level, 2), "model": tv.model, "peek": self.peek, "view": bool(tv.view), "rec": tv.tape.state(), "mic": round(tv.mic_level * 100), "helper": tv.helper.state(),
                     "wake": "deaf" if tv.wake_state == "on" and not tv.is_busy() and time.time() - tv.heard_mic > 8 else tv.wake_state,
                     "alarms": self.alarms}
         if do == "screen":
@@ -270,6 +270,17 @@ class Link:
             else:
                 await tv.viewfinder(False)
             return
+        if do == "helper":
+            what = q.get("what")
+            if what == "ask":
+                await tv.helper.begin(q["task"], aloud=False)
+            elif what == "undo":
+                await tv.helper.undo(str(q["id"]))
+            elif what == "stop":
+                await tv.helper.stop()
+            elif what == "hardware":
+                return await tv.helper.root(do="hardware", timeout=200)
+            return {"jobs": tv.helper.jobs[::-1][:25], **tv.helper.state()}
         if do == "record":
             if q.get("on"):
                 await tv.tape.start("sound" if q.get("kind") == "sound" else "video", q.get("minutes"))
